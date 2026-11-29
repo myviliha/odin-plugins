@@ -1,5 +1,9 @@
 # ODIN plugin changelog
 
+## 0.7.6 (2026-11-29)
+
+- The watch's false alarms (ODIN-432): a change already staged (`git add`, `git rm`) is deliberate, so a file deleted on purpose during a refactor is no longer reported as damage; an unstaged deletion still is. The miss now reads "<file> lost N of M lines" instead of "cut <file>", which was read as the `cut` command.
+
 ## 0.7.5 (2026-11-27)
 
 - `/odin:help` (ODIN-360): every ODIN command with what it does, read from the plugin's own command files so the list never drifts, plus the plugin version and where the guide is.
