@@ -53,10 +53,13 @@ export function damage(input, { dir = placeOf(input), run = git, sizeOf = size }
   for (const p of named(input, dir)) {
     if (p.startsWith(root + "/") && sizeOf(p) === 0) found.set(relative(root, p), { path: relative(root, p), signal: "emptied" });
   }
+  // A change already staged (git add, git rm) is deliberate, not an accident: a refactor that deletes or replaces a file is not a
+  // miss (ODIN-432: the false alarms of 2026-11-26 and 28 were files deleted on purpose before their commit).
+  const staged = new Set((run(root, ["diff", "--cached", "--name-only"]) ?? "").split("\n").filter(Boolean));
   for (const line of (run(root, ["diff", "--numstat", "HEAD"]) ?? "").split("\n")) {
     const [added, deleted, path] = line.split("\t");
     const lost = Number(deleted);
-    if (!path || found.has(path) || !(lost >= MIN_LOST)) continue;
+    if (!path || found.has(path) || staged.has(path) || !(lost >= MIN_LOST)) continue;
     const had = Number((run(root, ["show", `HEAD:${path}`]) ?? "").split("\n").length);
     if (lost >= 0.9 * had && Number(added) < 0.1 * had) found.set(path, { path, signal: "lost_lines", lost, had });
   }
@@ -73,7 +76,8 @@ export function toMiss(input, files, project = process.env.VILIHA_PROJECT || nul
     project,
     remote,
     kind: "miss",
-    summary: `${input.tool_name} ${files.map((f) => `${f.signal === "emptied" ? "emptied" : "cut"} ${f.path}`).join(", ")}`.slice(0, 300),
+    // "lost 277 of 277 lines", not "cut": read as the cut command, it sent people looking for one (ODIN-432).
+    summary: `${input.tool_name} ${files.map((f) => (f.signal === "emptied" ? `emptied ${f.path}` : `${f.path} lost ${f.lost} of ${f.had} lines`)).join(", ")}`.slice(0, 300),
     detail: { tool: input.tool_name, command: typeof t.command === "string" ? t.command.slice(0, 4000) : null, files },
   };
 }
