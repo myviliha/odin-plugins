@@ -34,6 +34,9 @@ const size = (p) => {
   }
 };
 
+/** A file's lines as git counts them: a final newline ends the last line, it does not start one (ODIN-455: "126 of 127"). */
+const lineCount = (text) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
+
 /** The files a call touched or named: its file_path, else the words of its command that are files in its folder. */
 export function named(input, dir) {
   const t = input.tool_input ?? {};
@@ -60,7 +63,10 @@ export function damage(input, { dir = placeOf(input), run = git, sizeOf = size }
     const [added, deleted, path] = line.split("\t");
     const lost = Number(deleted);
     if (!path || found.has(path) || staged.has(path) || !(lost >= MIN_LOST)) continue;
-    const had = Number((run(root, ["show", `HEAD:${path}`]) ?? "").split("\n").length);
+    // A tracked file that is gone was deleted, not cut: git gives it back whole (`git restore`), staged or not (ODIN-455: QC's and
+    // Stan's clean-ups of 2026-11-30 and 12-01 paged as damage). A file still there that lost nearly everything is the miss.
+    if (!existsSync(join(root, path))) continue;
+    const had = lineCount(run(root, ["show", `HEAD:${path}`]) ?? "");
     if (lost >= 0.9 * had && Number(added) < 0.1 * had) found.set(path, { path, signal: "lost_lines", lost, had });
   }
   return [...found.values()];

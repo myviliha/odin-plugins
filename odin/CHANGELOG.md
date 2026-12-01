@@ -1,5 +1,9 @@
 # ODIN plugin changelog
 
+## 0.7.7 (2026-12-01)
+
+- The watch's false alarms, again (ODIN-455): a tracked file deleted with `rm` is no longer reported as damage, staged or not, since git gives it back whole (`git restore`); a file still there that lost nearly all its lines still is. The count reads as git counts lines ("lost 125 of 126", not "of 127").
+
 ## 0.7.6 (2026-11-29)
 
 - The watch's false alarms (ODIN-432): a change already staged (`git add`, `git rm`) is deliberate, so a file deleted on purpose during a refactor is no longer reported as damage; an unstaged deletion still is. The miss now reads "<file> lost N of M lines" instead of "cut <file>", which was read as the `cut` command.
