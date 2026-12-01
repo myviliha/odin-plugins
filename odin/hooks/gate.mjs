@@ -32,7 +32,7 @@ const git = (cwd, args) => {
 
 /** Where the session runs: the repository's remote and root, and the machine's home and temporary folders. */
 export function where(cwd, run = git) {
-  return { remote: run(cwd, ["remote", "get-url", "origin"]), root: run(cwd, ["rev-parse", "--show-toplevel"]), home: homedir(), tmp: tmpdir() };
+  return { remote: run(cwd, ["remote", "get-url", "origin"]), root: run(cwd, ["rev-parse", "--show-toplevel"]), branch: run(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]), home: homedir(), tmp: tmpdir() };
 }
 
 /**
@@ -117,7 +117,10 @@ export async function answer(input, { env = process.env, place = where, send = p
   if (input.hook_event_name !== "PreToolUse") return null;
   const r = await send("/v1/gate", { project, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: slim(input.tool_input) });
   if (r.status === 0) return { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` };
-  if (r.status !== 200 || r.body.decision === "allow") return null;
+  if (r.status !== 200) return null;
+  // An allow with a reason goes ahead and tells the agent (a colleague on the same file, ODIN-469; a steer); it grants nothing, so
+  // Claude Code's own permissions still apply.
+  if (r.body.decision === "allow") return typeof r.body.reason === "string" && r.body.reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: r.body.reason } } : null;
   return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
 }
 

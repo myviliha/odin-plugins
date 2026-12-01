@@ -1,5 +1,9 @@
 # ODIN plugin changelog
 
+## 0.7.8 (2026-12-01)
+
+- Agents see each other's work (ODIN-469): the gate's call carries the session's git branch, so the presence ODIN records on an edited file names its ticket; and an allow that comes with a reason (a colleague changing the same file, a steer) reaches the agent as context instead of being dropped. It grants nothing: Claude Code's own permissions still apply.
+
 ## 0.7.7 (2026-12-01)
 
 - The watch's false alarms, again (ODIN-455): a tracked file deleted with `rm` is no longer reported as damage, staged or not, since git gives it back whole (`git restore`); a file still there that lost nearly all its lines still is. The count reads as git counts lines ("lost 125 of 126", not "of 127").
