@@ -1,5 +1,9 @@
 # ODIN plugin changelog
 
+## 0.7.9 (2026-12-02)
+
+- A tool that only reads files on your machine (Read, Glob, Grep) no longer waits on ODIN's gate (ODIN-521): the server always allowed it, and asking cost about half a second a call. Edits, writes, shell commands and every other tool are still checked.
+
 ## 0.7.8 (2026-12-01)
 
 - Agents see each other's work (ODIN-469): the gate's call carries the session's git branch, so the presence ODIN records on an edited file names its ticket; and an allow that comes with a reason (a colleague changing the same file, a steer) reaches the agent as context instead of being dropped. It grants nothing: Claude Code's own permissions still apply.
