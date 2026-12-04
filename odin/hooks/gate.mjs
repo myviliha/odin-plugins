@@ -101,6 +101,11 @@ export async function post(path, body, { api = process.env.VILIHA_API ?? "https:
   }
 }
 
+/** Tools that only read files on this machine (ODIN-521). The server allows them whatever they touch (its `decide` has no rule for
+ *  them), so asking it cost about half a second a call for an answer that was always "allow": Albert's benchmark found bug fixes 2 to 4
+ *  times slower with the gate on. They are not sent; a test on the server keeps its side in step. */
+export const LOCAL_READS = new Set(["Read", "Glob", "Grep"]);
+
 /** What the hook prints for one input, or null to say nothing. */
 export async function answer(input, { env = process.env, place = where, send = post } = {}) {
   const project = env.VILIHA_PROJECT || null;
@@ -115,6 +120,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     return { ...(notice ? { systemMessage: notice } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: r.body.context } };
   }
   if (input.hook_event_name !== "PreToolUse") return null;
+  if (LOCAL_READS.has(input.tool_name)) return null;
   const r = await send("/v1/gate", { project, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: slim(input.tool_input) });
   if (r.status === 0) return { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` };
   if (r.status !== 200) return null;
