@@ -1,0 +1,122 @@
+/**
+ * What one Claude Code session chose for itself (ODIN-551). A token belongs to a person and a person has many sessions open, so a
+ * switch of company or project made in one session must not decide where another is. When a session calls odin_switch_company or
+ * odin_set_focus, the PostToolUse hook keeps the choice here, keyed by the session's id, and every context and gate request of that
+ * session sends it back (`company`, `project`, `focus`) beside the folder's remote. A session that chose nothing sends nothing and
+ * follows its folder, then the person's default. The file holds two ids and a time, nothing secret, and is a few bytes:
+ *   ~/.config/viliha/sessions/<session id>.json     (VILIHA_SESSIONS_DIR moves it)
+ * Files not touched for VILIHA_SESSION_KEEP_DAYS (7) are removed. Every function is silent and never throws: without the file the
+ * session simply follows its folder. Standard library only.
+ */
+import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+const SAFE_ID = /^[A-Za-z0-9_-]{8,128}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TOOLS = { switch: "__odin_switch_company", focus: "__odin_set_focus" };
+
+export const dir = (env = process.env) => env.VILIHA_SESSIONS_DIR || join(homedir(), ".config", "viliha", "sessions");
+const fileOf = (id, env) => (typeof id === "string" && SAFE_ID.test(id) ? join(dir(env), `${id}.json`) : null);
+
+/** The text of a tool's response: Claude Code gives an MCP tool's answer as content blocks, a string or an object. */
+export function textOf(response) {
+  if (response == null) return "";
+  if (typeof response === "string") return response;
+  if (Array.isArray(response)) return response.map(textOf).join("\n");
+  if (typeof response === "object") return typeof response.text === "string" ? response.text : textOf(response.content ?? "");
+  return "";
+}
+
+/** The first JSON object found in a tool's response, or null. */
+function bodyOf(response) {
+  for (const part of [textOf(response), ...(Array.isArray(response) ? response.map(textOf) : [])]) {
+    try {
+      const v = JSON.parse(part.trim());
+      if (v && typeof v === "object") return v;
+    } catch {
+      // not JSON: try the next block
+    }
+  }
+  return null;
+}
+
+const failed = (response) => response?.is_error === true || response?.isError === true || /^error:/i.test(textOf(response).trim());
+
+/**
+ * The choice a tool call made, given the session's earlier one: `{ company, project, focus }` (each null when not chosen), or null
+ * when the call chose nothing (another tool, a failure, an answer that cannot be read). A switch of company clears the project: it
+ * named a project of the company left. A project is kept by its id, read from the answer, never from the words the person used.
+ */
+export function chosenBy(toolName, toolInput, toolResponse, before = null) {
+  const name = String(toolName ?? "");
+  if (failed(toolResponse)) return null;
+  if (name.endsWith(TOOLS.switch)) {
+    const company = String(toolInput?.company ?? "").trim();
+    return UUID.test(company) ? { company: company.toLowerCase(), project: null, focus: null } : null;
+  }
+  if (!name.endsWith(TOOLS.focus)) return null;
+  const kept = { company: before?.company ?? null };
+  const kind = String(toolInput?.kind ?? "");
+  if (kind === "personal" || kind === "everything") return { ...kept, project: null, focus: kind };
+  if (kind !== "project") return { ...kept, project: null, focus: null };
+  const id = bodyOf(toolResponse)?.id;
+  return typeof id === "string" && id ? { ...kept, project: id, focus: null } : null;
+}
+
+/** What this session chose, or an empty choice. */
+export function read(id, { env = process.env, load = (f) => readFileSync(f, "utf8") } = {}) {
+  const file = fileOf(id, env);
+  if (!file) return {};
+  try {
+    const c = JSON.parse(load(file));
+    return { company: UUID.test(c.company ?? "") ? c.company : null, project: typeof c.project === "string" ? c.project : null, focus: c.focus === "personal" || c.focus === "everything" ? c.focus : null };
+  } catch {
+    return {};
+  }
+}
+
+/** Keep a choice for the session; false when it could not be kept (the session then follows its folder). */
+export function write(id, choice, { env = process.env, save = (f, text) => (mkdirSync(dir(env), { recursive: true, mode: 0o700 }), writeFileSync(f, text, { mode: 0o600 })) } = {}) {
+  const file = fileOf(id, env);
+  if (!file || !choice) return false;
+  try {
+    save(file, JSON.stringify({ company: choice.company ?? null, project: choice.project ?? null, focus: choice.focus ?? null, at: new Date().toISOString() }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Record what a PostToolUse call chose, if it chose anything. Returns the choice kept, or null. */
+export function record(input, opts = {}) {
+  if (input?.hook_event_name !== "PostToolUse") return null;
+  const id = input.session_id;
+  const choice = chosenBy(input.tool_name, input.tool_input, input.tool_response, read(id, opts));
+  return choice && write(id, choice, opts) ? choice : null;
+}
+
+/** The fields a request carries for this session: only what it chose. */
+export function scopeOf(id, opts = {}) {
+  const c = read(id, opts);
+  return Object.fromEntries(Object.entries({ company: c.company, project: c.project, focus: c.focus }).filter(([, v]) => v));
+}
+
+/** Remove the session files not touched for `days`; how many went. */
+export function prune({ env = process.env, now = Date.now(), days = Number(env.VILIHA_SESSION_KEEP_DAYS) || 7 } = {}) {
+  let gone = 0;
+  try {
+    const d = dir(env);
+    for (const name of readdirSync(d)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        if (now - statSync(join(d, name)).mtimeMs > days * 86_400_000) (unlinkSync(join(d, name)), gone++);
+      } catch {
+        // gone already
+      }
+    }
+  } catch {
+    // no folder yet
+  }
+  return gone;
+}
