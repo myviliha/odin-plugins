@@ -3,23 +3,37 @@
  * The ODIN plugin's gate (ODIN-35, D-27): no rule and no record on this machine. Before each tool call it asks ODIN's server
  * "may I?" and acts on the answer; when a session starts it loads the project's context from the server. The project is found from
  * the repository's remote (or VILIHA_PROJECT). What is sent: the tool's name, the command or the file path, never a file's content.
- *   PreToolUse    POST /v1/gate: deny or ask with the server's reason; allow says nothing, so Claude Code's own permissions apply
+ *   PreToolUse    POST /v1/gate: deny or ask with the server's reason; allow says nothing, so Claude Code's own permissions apply,
+ *                 except an allow with a reason (a colleague changing the same file, ODIN-469), which reaches the agent as context
  *   SessionStart  POST /v1/gate/session: the project's context for the session
  * When the server cannot be reached the call goes ahead and the person is told the gate did not check it; a repository that is no
- * project of theirs, or no token, and the plugin stays out of the way. Nothing is written on this machine. Standard library only.
+ * project of theirs, or no token, and the plugin stays out of the way. The one exception is the company's kill switch (ODIN-540):
+ * once the server has said the company's agents are stopped, the hook keeps a small latch file (latch.mjs: the reason and when,
+ * never a secret) and refuses every call that acts until a fresh answer from the server says they run again, even if the server
+ * cannot be reached. Otherwise nothing is written on this machine, and this file writes nothing itself. Standard library only.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { pathToFileURL, fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { testChange } from "./loosened.mjs";
+import { binding, fileLatch, record } from "./latch.mjs";
 import { relayed } from "./relay.mjs";
+import { scopeOf } from "./session.mjs";
 import { token } from "./stream.mjs";
 
 /** The tool input the gate needs: what runs and where, without content (an edit's text, a file's body). */
 export function slim(input = {}) {
   const keep = ["command", "file_path", "notebook_path", "path", "url"];
   return Object.fromEntries(Object.entries(input).filter(([k, v]) => keep.includes(k) && typeof v === "string"));
+}
+
+/** A test edit that loosens its assertions (ODIN-538), judged here because the code stays on this machine: only the kinds go to the
+ *  server (`{ test_change: "swapped-for-weaker" }`), which holds the edit under its `loosened-test` rule level. */
+export function changed(input, read) {
+  const kinds = input.hook_event_name === "PreToolUse" ? testChange(input.tool_name, input.tool_input ?? {}, read) : null;
+  return kinds ? { test_change: kinds } : {};
 }
 
 const git = (cwd, args) => {
@@ -30,9 +44,93 @@ const git = (cwd, args) => {
   }
 };
 
-/** Where the session runs: the repository's remote and root, and the machine's home and temporary folders. */
+/** Like `git`, but empty output is "" (a command that worked and found nothing) and only a failure is null, and nothing is trimmed. */
+const gitRaw = (cwd, args) => {
+  try {
+    return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000, maxBuffer: 8 * 1024 * 1024 });
+  } catch {
+    return null;
+  }
+};
+
+/** Where the session runs: the repository's remote, root and branch (the ticket it names goes on the presence ODIN records, ODIN-469),
+ *  and the machine's home and temporary folders. */
 export function where(cwd, run = git) {
   return { remote: run(cwd, ["remote", "get-url", "origin"]), root: run(cwd, ["rev-parse", "--show-toplevel"]), branch: run(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]), home: homedir(), tmp: tmpdir() };
+}
+
+/** A shell command that pushes, or commits (earned autonomy, ODIN-541): the files it ships or commits are sent so ODIN can tell what kind
+ *  of work it is. They are evidence for the record and for a commit that names no ticket; ODIN never lets a push through on them. */
+const PUSHES = /(?:^|[;&|]\s*|&&\s*)git\s+(?:-[Cc]\s+\S+\s+)*push\b/;
+const COMMITS = /(?:^|[;&|]\s*|&&\s*)git\s+commit\b/;
+/** The most changed files sent with a push. A longer list is cut, and ODIN then never lifts it (it cannot tell what it is). */
+export const MAX_PATHS = 500;
+
+/**
+ * The files a push would send, from the repository's own history: those changed between the branch's upstream (else origin's
+ * default branch) and HEAD, at most MAX_PATHS. Only a path, never content. Null when it cannot be told or is cut short: ODIN then
+ * treats the push as work it cannot classify and asks a person, so a missing list never lets anything through.
+ */
+export function changedFiles(cwd, run = git) {
+  const base = run(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]) ?? run(cwd, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+  if (!base) return null;
+  return listed(run(cwd, ["diff", "--raw", "-z", "--no-renames", `${base}...HEAD`]));
+}
+
+/**
+ * The paths of `git diff --raw -z` output (`:old new sha sha status NUL path NUL`): an array (empty when there are none), or null when
+ * the output is not that or any change touches a symbolic link (mode 120000) or a submodule (160000): a link or a submodule can hide
+ * what a path holds, so ODIN is then sent nothing and proves no kind.
+ */
+function parse(out) {
+  if (out === null || out === undefined) return null;
+  const parts = out.split("\0");
+  const files = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const m = parts[i].match(/^:(\d{6}) (\d{6}) /);
+    if (!m || m[1] === "120000" || m[2] === "120000" || m[1] === "160000" || m[2] === "160000") return null;
+    files.push(parts[i + 1]);
+  }
+  return files;
+}
+
+/** One diff's paths, or null when there are none, too many, or it cannot be trusted (see `parse`). */
+export function listed(out) {
+  const files = parse(out);
+  return files && files.length > 0 && files.length <= MAX_PATHS ? files : null;
+}
+
+/**
+ * The files a commit might record: the union of every tracked change since HEAD (the working tree, which is what `-a` records) and
+ * what is staged (the index, which is what a plain commit records; a file staged and then restored in the working tree is in the
+ * index only), de-duplicated, renames as a deletion and an addition. Whatever the line says, the list never shows fewer files than the
+ * commit takes. At most MAX_PATHS; null when either diff cannot be read or is untrustworthy, the union is empty or is cut short, or
+ * a change touches a link or a submodule.
+ */
+export function stagedFiles(cwd, run = gitRaw) {
+  const tree = parse(run(cwd, ["diff", "--raw", "-z", "--no-renames", "HEAD"]));
+  const index = parse(run(cwd, ["diff", "--cached", "--raw", "-z", "--no-renames"]));
+  if (!tree || !index) return null;
+  const files = [...new Set([...tree, ...index])];
+  return files.length > 0 && files.length <= MAX_PATHS ? files : null;
+}
+
+/**
+ * The folder a tool call acts in: the file's own folder (or its nearest existing parent, for a new file), the folder a command
+ * starts with `cd` into, else the session's. A session started above the repositories is checked like one started inside them.
+ */
+export function placeOf(input, exists = existsSync) {
+  const cwd = input.cwd ?? process.cwd();
+  const t = input.tool_input ?? {};
+  let dir = cwd;
+  const file = t.file_path ?? t.notebook_path;
+  if (typeof file === "string" && file) dir = dirname(resolve(cwd, file));
+  else if (typeof t.command === "string") {
+    const cd = t.command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)/);
+    if (cd) dir = resolve(cwd, (cd[1] ?? cd[2] ?? cd[3]).replace(/^~(?=\/|$)/, homedir()));
+  }
+  while (!exists(dir) && dirname(dir) !== dir) dir = dirname(dir);
+  return dir;
 }
 
 /**
@@ -64,24 +162,6 @@ export function remotesBelow(cwd, run = git, list = (d) => readdirSync(d, { with
   return found;
 }
 
-/**
- * The folder a tool call acts in: the file's own folder (or its nearest existing parent, for a new file), the folder a command
- * starts with `cd` into, else the session's. A session started above the repositories is checked like one started inside them.
- */
-export function placeOf(input, exists = existsSync) {
-  const cwd = input.cwd ?? process.cwd();
-  const t = input.tool_input ?? {};
-  let dir = cwd;
-  const file = t.file_path ?? t.notebook_path;
-  if (typeof file === "string" && file) dir = dirname(resolve(cwd, file));
-  else if (typeof t.command === "string") {
-    const cd = t.command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)/);
-    if (cd) dir = resolve(cwd, (cd[1] ?? cd[2] ?? cd[3]).replace(/^~(?=\/|$)/, homedir()));
-  }
-  while (!exists(dir) && dirname(dir) !== dir) dir = dirname(dir);
-  return dir;
-}
-
 /** This plugin's version, from its manifest beside the hooks (ODIN-350); null if unreadable. */
 export function pluginVersion() {
   try {
@@ -106,24 +186,83 @@ export async function post(path, body, { api = process.env.VILIHA_API ?? "https:
  *  times slower with the gate on. They are not sent; a test on the server keeps its side in step. */
 export const LOCAL_READS = new Set(["Read", "Glob", "Grep"]);
 
+/** Tools that only read or plan, and so go on while the company's agents are stopped (ODIN-540); the server's list, kept in step by a test. */
+export const READS_WHILE_STOPPED = new Set(["Read", "Glob", "Grep", "LS", "WebSearch", "TodoWrite", "ToolSearch"]);
+const READ_WORDS = new Set(["get", "list", "search", "read", "fetch", "view", "query", "find", "describe", "lookup", "show", "count", "browse", "retrieve"]);
+const WRITE_WORDS = new Set([
+  "send", "post", "create", "update", "delete", "remove", "add", "comment", "transition", "publish", "upload", "write", "set", "put", "patch", "edit", "move",
+  "assign", "merge", "close", "reopen", "reply", "share", "invite", "archive", "run", "execute", "exec", "trigger", "deploy", "approve", "reject", "submit",
+  "sync", "push", "link", "unlink", "resume", "upsert", "insert", "start", "stop", "cancel", "restore", "import", "export", "rename", "transfer", "grant", "revoke",
+  "react", "forward", "schedule", "book", "pay", "order", "email", "message", "notify", "draft", "save", "store", "install", "invoke", "call", "subscribe",
+]);
+const OURS = /^mcp__(?:odin|odin-hosted|viliha|plugin_odin_\w+|plugin_viliha_\w+)__/;
+
+/** The words of a tool's own name, lower case: split at `_`, `-`, `.` and a lower-to-upper change. */
+export function nameWords(name) {
+  return name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+}
+
+/** Whether a tool call acts (ODIN-540): it changes, runs, sends or publishes. The same answer as the server's `odin_gate::acts`, for
+ *  when the server cannot be asked: anything not known to only read acts. */
+export function acts(tool) {
+  if (READS_WHILE_STOPPED.has(tool)) return false;
+  const parts = tool.split("__");
+  if (parts[0] !== "mcp" || parts.length < 3) return true;
+  const words = nameWords(parts.slice(2).join("__"));
+  if (OURS.test(tool)) return words.some((w) => WRITE_WORDS.has(w));
+  return !(words.some((w) => READ_WORDS.has(w)) && !words.some((w) => WRITE_WORDS.has(w)));
+}
+
+const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+
+/** What the hook says when the server cannot be asked while the company's agents are stopped: the last reason it gave. */
+export function stillStopped(latch) {
+  const say = latch.say || "Every AI agent of your company is stopped by an administrator.";
+  const since = latch.since ? ` (told at ${latch.since})` : "";
+  return `ODIN gate: refused. ${say}${since}\nODIN cannot be reached to say they run again, so this stays refused until it answers that they do. Reading goes on.`;
+}
+
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
+    const own = scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
-    const remotes = at.remote || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project, remote: at.remote, remotes, plugin: pluginVersion() });
-    if (r.status !== 200) return r.status === 0 ? { systemMessage: "ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions." } : null;
+    const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion() });
+    if (r.status !== 200) {
+      const stopped = binding(latch.read());
+      if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
+      return r.status === 0 ? { systemMessage: "ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions." } : null;
+    }
     // Setup not finished (ODIN-136): the person sees it too, at every session's start until it is done or snoozed.
     const notice = r.body.notice?.say;
     return { ...(notice ? { systemMessage: notice } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: r.body.context } };
   }
   if (input.hook_event_name !== "PreToolUse") return null;
   if (LOCAL_READS.has(input.tool_name)) return null;
-  const r = await send("/v1/gate", { project, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: slim(input.tool_input) });
-  if (r.status === 0) return { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` };
-  if (r.status !== 200) return null;
+  // The company and project this session chose for itself (ODIN-551), then VILIHA_PROJECT (a machine-wide default), then its folder's.
+  const own = scopeOf(input.session_id);
+  // The files a push would ship, or a commit would record (ODIN-541): what decides the kind of work for earned autonomy.
+  const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
+  const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
+  const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) });
+  // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
+  // otherwise, whether the server is away (status 0) or answers with anything but a decision.
+  if (r.status !== 200) {
+    const stopped = binding(latch.read());
+    if (stopped && acts(input.tool_name)) return deny(stillStopped(stopped));
+    return r.status === 0 ? { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` } : null;
+  }
+  // One entry per company, from the company the server names: another company's "running" never lifts this one's stop.
+  if (typeof r.body.agents_stopped === "boolean") {
+    const before = latch.read();
+    const refusal = r.body.rule === "agents-stopped" && typeof r.body.reason === "string" ? r.body.reason.replace(/^ODIN gate: refused\.\s*/, "").split("\n")[0] : null;
+    const after = record(before, r.body.company ?? null, r.body.agents_stopped, refusal);
+    if (after !== before) latch.write(after);
+  }
   // An allow with a reason goes ahead and tells the agent (a colleague on the same file, ODIN-469; a steer); it grants nothing, so
   // Claude Code's own permissions still apply.
   if (r.body.decision === "allow") return typeof r.body.reason === "string" && r.body.reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: r.body.reason } } : null;

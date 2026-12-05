@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * The ODIN plugin's one hook (ODIN-61, D-33): each step of a Claude Code session (its start, a prompt, a tool used, files edited,
- * its end) is sent to ODIN's server as an event. Nothing is written on this machine: no file, no cache, no log. It never blocks
+ * its end) is sent to ODIN's server as an event. Nothing is written on this machine but a session's own choice of company and project
+ * (below): no cache, no log. It never blocks
  * or breaks the session: two seconds at most, silent, and it always exits 0. Metadata by default: a prompt's text is sent so the
  * server can apply the company's setting, and the server drops it unless the company keeps prompts. Only company work is kept
  * (D-37): each event carries its repository's remote, and the server drops it unless that repository is one of the person's
@@ -10,6 +11,8 @@
  *   VILIHA_API      the server (default https://api.viliha.com)
  *   VILIHA_PROJECT  the project these sessions belong to (optional)
  *   VILIHA_RECORD   "off" pauses recording (the gate still asks)
+ * The one thing kept on this machine is what a session chose with odin_switch_company or odin_set_focus (session.mjs, ODIN-551): two
+ * ids by session id, sent back so one session's choice never moves another.
  * At a prompt it also asks ODIN who and where the person is (ODIN-197, GET /v1/me/context) and adds that line, the prompt's local time and the
  * instruction to open and close the reply with them; at Stop it tells the person how long the turn took (read from the transcript).
  * Standard library only.
@@ -20,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { relayed } from "./relay.mjs";
+import { prune, record, scopeOf } from "./session.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -33,11 +37,16 @@ export function toEvent(input, project = process.env.VILIHA_PROJECT || null, rem
       const prompt = String(input.prompt ?? "");
       return { ...base, kind: "prompt", summary: `prompt of ${prompt.length} characters`, text: prompt, detail: { length: prompt.length } };
     }
-    case "PostToolUse": {
+    case "PostToolUse":
+    case "PostToolUseFailure": {
+      // The tool's id and whether it worked link the gate's decision to its outcome (ODIN-436); nothing of the result is sent.
       const tool = String(input.tool_name ?? "tool");
       const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? null;
-      if (EDITS.has(tool)) return { ...base, kind: "edit", summary: `${tool} ${file ? basename(file) : ""}`.trim(), detail: { tool, file: file ? basename(file) : null } };
-      return { ...base, kind: "tool", summary: tool, detail: { tool } };
+      const r = input.tool_response;
+      const ok = input.hook_event_name === "PostToolUse" && !(r && typeof r === "object" && (r.is_error === true || r.interrupted === true));
+      const link = { tool_use_id: input.tool_use_id ?? null, ok };
+      if (EDITS.has(tool)) return { ...base, kind: "edit", summary: `${tool} ${file ? basename(file) : ""}`.trim(), detail: { tool, file: file ? basename(file) : null, ...link } };
+      return { ...base, kind: "tool", summary: tool, detail: { tool, ...link } };
     }
     case "Stop": {
       // What the agent concluded (ODIN-340), so the next session continues from it; the server keeps the text only when the company
@@ -114,11 +123,13 @@ export function clock(at = new Date()) {
 }
 
 /** Who and where for the reply (ODIN-197): the line ODIN gives, or null when it cannot be had in time. Never throws. */
-export async function fetchContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 1500, offset = clock().offset } = {}) {
+export async function fetchContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 1500, offset = clock().offset, scope = {} } = {}) {
   if (!auth) return null;
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}`, { headers: { authorization: `Bearer ${auth}` }, signal: AbortSignal.timeout(ms) });
+    // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
+    const where = ["company", "project", "focus", "remote", "session"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
+    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}` }, signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
     const line = (await res.json().catch(() => null))?.line;
     return typeof line === "string" && line ? line : null;
@@ -175,6 +186,28 @@ export function stopOut(hook, started, now = new Date()) {
   return { systemMessage: `ODIN · took ${took(now - started)}` };
 }
 
+/** ODIN's routing question (D-76) for the agent to ask the person, as the prompt hook's added context; null when there is none. */
+export function askOut(hook, body, reply = null) {
+  if (hook !== "UserPromptSubmit") return null;
+  const ask = body?.ask;
+  const parts = [];
+  // Who and where, and when this prompt was sent (ODIN-197): the reply opens with the line and closes with the time taken.
+  if (reply) {
+    const sent = `Prompt sent ${reply.sent}.`;
+    const close = `end the reply with "Finished HH:MM · took Xm Ys", counted from the time the prompt was sent to when you finish.`;
+    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given, then ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
+  }
+  // What to do through ODIN on this prompt, without the person having to mention it (ODIN-240); the server leaves it out while paused.
+  if (typeof body?.lead === "string" && body.lead) parts.push(body.lead);
+  if (ask?.question && ask?.id) parts.push(`ODIN asks the person, before you go on: ${ask.question} Ask them in one short line, then call odin_route_answer with id ${ask.id} and the project they choose (or personal if it is not company work).`);
+  // Another company's work was kept out (security fix 2026-11-21): the agent asks the person whose work it is.
+  if (typeof body?.foreign?.say === "string" && body.foreign.say) parts.push(body.foreign.say);
+  // What colleagues noted or handed over since this person's last turn (ODIN-137).
+  if (typeof body?.updates === "string" && body.updates) parts.push(body.updates);
+  if (!parts.length) return null;
+  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } };
+}
+
 /**
  * Whether this turn changed the work without keeping the working state (ODIN-343): it edited files or committed, pushed, merged or
  * released, and never called odin_update_working_state. Read from the transcript since the person's last prompt (read only).
@@ -209,28 +242,6 @@ export function stateOut(hook, owed, again) {
   return { decision: "block", reason: "ODIN: this turn changed the work. Before finishing, call odin_update_working_state with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking. Then finish." };
 }
 
-/** ODIN's routing question (D-76) for the agent to ask the person, as the prompt hook's added context; null when there is none. */
-export function askOut(hook, body, reply = null) {
-  if (hook !== "UserPromptSubmit") return null;
-  const ask = body?.ask;
-  const parts = [];
-  // Who and where, and when this prompt was sent (ODIN-197): the reply opens with the line and closes with the time taken.
-  if (reply) {
-    const sent = `Prompt sent ${reply.sent}.`;
-    const close = `end the reply with "Finished HH:MM · took Xm Ys", counted from the time the prompt was sent to when you finish.`;
-    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given, then ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
-  }
-  // What to do through ODIN on this prompt, without the person having to mention it (ODIN-240); the server leaves it out while paused.
-  if (typeof body?.lead === "string" && body.lead) parts.push(body.lead);
-  if (ask?.question && ask?.id) parts.push(`ODIN asks the person, before you go on: ${ask.question} Ask them in one short line, then call odin_route_answer with id ${ask.id} and the project they choose (or personal if it is not company work).`);
-  // Another company's work was kept out (security fix 2026-11-21): the agent asks the person whose work it is.
-  if (typeof body?.foreign?.say === "string" && body.foreign.say) parts.push(body.foreign.say);
-  // What colleagues noted or handed over since this person's last turn (ODIN-137).
-  if (typeof body?.updates === "string" && body.updates) parts.push(body.updates);
-  if (!parts.length) return null;
-  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } };
-}
-
 async function main() {
   let raw = "";
   for await (const chunk of process.stdin) raw += chunk;
@@ -248,19 +259,24 @@ async function main() {
   if (done || hold) process.stdout.write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}) }));
   const prompt = input.hook_event_name === "UserPromptSubmit";
   const now = clock();
+  // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
+  record(input);
+  if (input.hook_event_name === "SessionStart") prune();
+  const remote = remoteOf(input.cwd ?? process.cwd());
+  const scope = { ...scopeOf(input.session_id), session: input.session_id, remote };
   if (process.env.VILIHA_RECORD === "off") {
     // Recording paused: the prompt still hears who and where it is.
-    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ offset: now.offset }), sent: now.text }) : null;
+    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ offset: now.offset, scope }), sent: now.text }) : null;
     if (out) process.stdout.write(JSON.stringify(out));
     return;
   }
-  const event = toEvent(input, process.env.VILIHA_PROJECT || null, remoteOf(input.cwd ?? process.cwd()));
+  const event = toEvent(input, process.env.VILIHA_PROJECT || null, remote);
   if (!event) return;
   // Only the prompt's answer is read (ODIN's routing question, colleagues' updates); every other event is handed to the relay,
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", { events: [event] }, { wait, ms: 2000, direct: () => sendRead(event) }), wait ? fetchContext({ offset: now.offset }) : null]);
+  const [{ body }, line] = await Promise.all([relayed("/v1/events", { events: [event] }, { wait, ms: 2000, direct: () => sendRead(event) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
   const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
   if (out) process.stdout.write(JSON.stringify(out));
 }
