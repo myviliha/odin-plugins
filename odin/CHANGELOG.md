@@ -1,5 +1,22 @@
 # ODIN plugin changelog
 
+## 0.7.11 (2026-12-05)
+
+- One plugin again. The copy published from viliha/odin-plugins and this one had drifted apart since 0.7.3: each carried changes the
+  other did not. This version holds both. Back from the published copy: the remotes below a folder (ODIN-338), the turn's last
+  answer (ODIN-340), the working state kept before a turn that changed work ends (ODIN-343), the plugin's version at the session's
+  start and `/odin:version` (ODIN-350, 357), `/odin:help` (ODIN-360), and the marketplace files (Codex manifest, icon, privacy policy,
+  license). Kept from this copy: the gate-outcome link (ODIN-436), a colleague's allow reason (ODIN-469), loosened tests (ODIN-538),
+  the kill-switch latch (ODIN-540), the files a commit or push ships (ODIN-541), each session's own company and project (ODIN-551).
+  viliha/odin is the source from now on; odin-plugins is published from it.
+
+## 0.7.10 (2026-12-04)
+
+- An edit that loosens a test is held for a person (ODIN-538): the hook compares an Edit, MultiEdit or Write of a test file with what it replaces on your machine, and when an exact assertion became a weaker one, a tolerance widened, an assertion was commented out or removed, it sends the server only the kind of change (never the code). The server asks you under the `loosened-test` rule, which a company can set to watch, steer, ask or block.
+- The company's kill switch holds when ODIN cannot be reached (ODIN-540): once ODIN's server has said an administrator stopped every agent of the company, the gate keeps refusing every action that changes, runs or sends, until a fresh answer from that company says the agents run again (one entry per company, so another company's answer never lifts it). It remembers only the reason and the time, in `~/.config/viliha/agents-stopped.json`; reading goes on. With no stop in force nothing changes: an unreachable ODIN still lets a call go ahead and says so.
+- Each session keeps its own company and project (ODIN-551). Switching company or project in one tab or session no longer changes another: a new session in another tab showed the project of whatever session had chosen last. A session's choice (odin_switch_company, odin_set_focus) is kept on your machine under that session's id, two ids and a time in `~/.config/viliha/sessions`, and sent with the context line and the gate's checks together with the folder's repository. A session that chose nothing follows its folder, then your default. Session files not used for 7 days are removed (`VILIHA_SESSION_KEEP_DAYS`).
+- Earned autonomy (ODIN-541): before a `git commit` the gate sends the names of the files the commit could record (the working tree and the index together, a rename as two paths), and before a `git push` the files it would ship, at most 500 and never their content. When a change touches a symbolic link or a submodule, or the list cannot be read, nothing is sent and ODIN proves no kind of work from it. ODIN uses the list only to tell what kind of work it is: it never lets a push through on it.
+
 ## 0.7.9 (2026-12-02)
 
 - A tool that only reads files on your machine (Read, Glob, Grep) no longer waits on ODIN's gate (ODIN-521): the server always allowed it, and asking cost about half a second a call. Edits, writes, shell commands and every other tool are still checked.
@@ -16,7 +33,11 @@
 
 - The watch's false alarms (ODIN-432): a change already staged (`git add`, `git rm`) is deliberate, so a file deleted on purpose during a refactor is no longer reported as damage; an unstaged deletion still is. The miss now reads "<file> lost N of M lines" instead of "cut <file>", which was read as the `cut` command.
 
-## 0.7.5 (2026-11-27)
+## 0.7.5 (2026-11-29)
+
+- The gate's decisions are linked to what the tool did (ODIN-436): the PreToolUse hook sends the tool's id, and the PostToolUse and PostToolUseFailure hooks send the same id with whether it worked. Nothing of the tool's result is sent.
+
+## 0.7.5 (2026-11-27, published from odin-plugins)
 
 - `/odin:help` (ODIN-360): every ODIN command with what it does, read from the plugin's own command files so the list never drifts, plus the plugin version and where the guide is.
 - `/odin:version` works (ODIN-357): it read the plugin folder from an environment variable the command shell does not have and crashed, and Claude Code refused the served-version line's `${VILIHA_API:-...}`. Both lines now run in node, with the plugin folder passed in and `~/.viliha/plugin/odin` as the fallback.
