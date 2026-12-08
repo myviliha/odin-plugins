@@ -1,5 +1,13 @@
 # ODIN plugin changelog
 
+## 0.7.12 (2026-12-08)
+
+- Each Claude Code session's calls to ODIN's tools name their conversation (ODIN-551). Claude Code sends no conversation id to MCP
+  servers, so ODIN kept one company and project for every Claude Code session of a person: switching company in one session moved the
+  others, and their tool answers showed the wrong company (a session in PULSE AI LABS answered with RESOLVE LABS). The plugin now gives
+  ODIN's server a `headersHelper` that sends `Odin-Conversation`, made from the Claude Code process (its id and start time, hashed with
+  the machine's name): the same for the whole session and across reconnects, different in every other session, and never a credential.
+
 ## 0.7.11 (2026-12-05)
 
 - One plugin again. The copy published from viliha/odin-plugins and this one had drifted apart since 0.7.3: each carried changes the
