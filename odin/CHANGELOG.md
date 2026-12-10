@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.14 (2026-12-10)
+
+- ODIN sessions (REQ-SESSIONS). `/odin:session` starts a session limited to the company and projects you choose; `/odin:resume [id]`
+  lists your sessions (id, company and project, what you were doing, status) and resumes one in this conversation, in any agent. The
+  context line now carries the session id, because the hook sends this conversation's id with its request. A conversation with no
+  session is told in that line to ask you which company and projects it is for (the company can turn this off).
+
 ## 0.7.13 (2026-12-10)
 
 - A session's events go to the company it chose (ODIN-551). The hook sends the session's chosen company (`odin_switch_company`) beside

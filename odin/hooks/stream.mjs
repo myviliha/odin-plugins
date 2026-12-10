@@ -22,6 +22,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
 import { prune, record, scopeOf } from "./session.mjs";
 
@@ -135,7 +136,7 @@ export async function fetchContext({ api = process.env.VILIHA_API ?? "https://ap
   try {
     // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
     const where = ["company", "project", "focus", "remote", "session"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
-    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}` }, signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader() }, signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
     const line = (await res.json().catch(() => null))?.line;
     return typeof line === "string" && line ? line : null;
