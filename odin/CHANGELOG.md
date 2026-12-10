@@ -1,5 +1,15 @@
 # ODIN plugin changelog
 
+## 0.7.13 (2026-12-10)
+
+- A session's events go to the company it chose (ODIN-551). The hook sends the session's chosen company (`odin_switch_company`) beside
+  its events, as it already did for the context line, so a personal token files each session's work in that session's company. A
+  token bound to one company files nothing in another, and its context line says NOT SWITCHED with the fix.
+- `/odin:login` asks for a personal token with no project chosen, and to approve the browser sign-in with no project ticked: a token
+  bound to one company or project kept every session, its events and the gate there. The installer (`api.viliha.com/install`) asks ODIN
+  whether a token is bound (`GET /v1/me`, `credential.bound`) and refuses one that is. Every ODIN token starts with odink_, so the
+  prefix says nothing.
+
 ## 0.7.12 (2026-12-08)
 
 - Each Claude Code session's calls to ODIN's tools name their conversation (ODIN-551). Claude Code sends no conversation id to MCP
