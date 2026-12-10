@@ -89,12 +89,18 @@ export function token(
   return null;
 }
 
+/** The events' body (ODIN-551): the session's chosen company beside them, so a personal token files the work where the session is;
+ *  without a choice the server uses the person's default. */
+export function eventsBody(event, company = null) {
+  return company ? { events: [event], company } : { events: [event] };
+}
+
 /** Send one event; resolves to the HTTP status, or 0 when the server could not be reached in time. Never throws. */
-export async function send(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000 } = {}) {
+export async function send(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null } = {}) {
   if (!event || !auth) return 0;
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify({ events: [event] }), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
     return res.status;
   } catch {
     return 0;
@@ -102,11 +108,11 @@ export async function send(event, { api = process.env.VILIHA_API ?? "https://api
 }
 
 /** Send one event and read ODIN's answer: { status, body }, status 0 when the server could not be reached. Never throws. */
-export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000 } = {}) {
+export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null } = {}) {
   if (!event || !auth) return { status: 0, body: {} };
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify({ events: [event] }), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -276,7 +282,7 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", { events: [event] }, { wait, ms: 2000, direct: () => sendRead(event) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
+  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, direct: () => sendRead(event, { company: scope.company }) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
   const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
   if (out) process.stdout.write(JSON.stringify(out));
 }
