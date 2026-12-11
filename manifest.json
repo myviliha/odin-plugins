@@ -1,0 +1,12 @@
+{
+  "$comment": "The one place the shared facts about ODIN's agent packages are written. `node tools/packages.mjs check` fails when a package says something else; `write` repairs them. Each package keeps its own host-specific fields (descriptions, interface, review test cases); only the fields named in tools/packages.mjs follow this file.",
+  "name": "odin",
+  "version": "0.7.15",
+  "author": { "name": "RESOLVE LABS PTE. LTD.", "email": "support@viliha.com", "url": "https://viliha.com" },
+  "homepage": "https://viliha.com",
+  "repository": "https://github.com/myviliha/odin-plugins",
+  "license": "MIT",
+  "mcp": { "url": "https://api.viliha.com/mcp", "authorizationServer": "https://api.viliha.com" },
+  "pages": { "privacy": "https://viliha.com/privacy/", "terms": "https://viliha.com/terms/", "support": "https://viliha.com/support/" },
+  "pins": { "openai/.codex-plugin/plugin.json": "0.7.2" }
+}
