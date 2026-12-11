@@ -34,6 +34,9 @@ const size = (p) => {
   }
 };
 
+/** A file's lines as git counts them: a final newline ends the last line, it does not start one (ODIN-455: "126 of 127"). */
+const lineCount = (text) => (text === "" ? 0 : text.replace(/\n$/, "").split("\n").length);
+
 /** The files a call touched or named: its file_path, else the words of its command that are files in its folder. */
 export function named(input, dir) {
   const t = input.tool_input ?? {};
@@ -53,11 +56,17 @@ export function damage(input, { dir = placeOf(input), run = git, sizeOf = size }
   for (const p of named(input, dir)) {
     if (p.startsWith(root + "/") && sizeOf(p) === 0) found.set(relative(root, p), { path: relative(root, p), signal: "emptied" });
   }
+  // A change already staged (git add, git rm) is deliberate, not an accident: a refactor that deletes or replaces a file is not a
+  // miss (ODIN-432: the false alarms of 2026-11-26 and 28 were files deleted on purpose before their commit).
+  const staged = new Set((run(root, ["diff", "--cached", "--name-only"]) ?? "").split("\n").filter(Boolean));
   for (const line of (run(root, ["diff", "--numstat", "HEAD"]) ?? "").split("\n")) {
     const [added, deleted, path] = line.split("\t");
     const lost = Number(deleted);
-    if (!path || found.has(path) || !(lost >= MIN_LOST)) continue;
-    const had = Number((run(root, ["show", `HEAD:${path}`]) ?? "").split("\n").length);
+    if (!path || found.has(path) || staged.has(path) || !(lost >= MIN_LOST)) continue;
+    // A tracked file that is gone was deleted, not cut: git gives it back whole (`git restore`), staged or not (ODIN-455: QC's and
+    // Stan's clean-ups of 2026-11-30 and 12-01 paged as damage). A file still there that lost nearly everything is the miss.
+    if (!existsSync(join(root, path))) continue;
+    const had = lineCount(run(root, ["show", `HEAD:${path}`]) ?? "");
     if (lost >= 0.9 * had && Number(added) < 0.1 * had) found.set(path, { path, signal: "lost_lines", lost, had });
   }
   return [...found.values()];
@@ -73,7 +82,8 @@ export function toMiss(input, files, project = process.env.VILIHA_PROJECT || nul
     project,
     remote,
     kind: "miss",
-    summary: `${input.tool_name} ${files.map((f) => `${f.signal === "emptied" ? "emptied" : "cut"} ${f.path}`).join(", ")}`.slice(0, 300),
+    // "lost 277 of 277 lines", not "cut": read as the cut command, it sent people looking for one (ODIN-432).
+    summary: `${input.tool_name} ${files.map((f) => (f.signal === "emptied" ? `emptied ${f.path}` : `${f.path} lost ${f.lost} of ${f.had} lines`)).join(", ")}`.slice(0, 300),
     detail: { tool: input.tool_name, command: typeof t.command === "string" ? t.command.slice(0, 4000) : null, files },
   };
 }
