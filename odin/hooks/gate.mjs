@@ -23,6 +23,7 @@ import { binding, fileLatch, record } from "./latch.mjs";
 import { relayed } from "./relay.mjs";
 import { scopeOf } from "./session.mjs";
 import { token } from "./stream.mjs";
+import { conversationHeader } from "./conversation.mjs";
 
 /** The tool input the gate needs: what runs and where, without content (an edit's text, a file's body). */
 export function slim(input = {}) {
@@ -175,7 +176,9 @@ export function pluginVersion() {
 /** POST to the server: `{ status, body }`, status 0 when it could not be reached in time. Never throws. */
 export async function post(path, body, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 3000 } = {}) {
   try {
-    const res = await fetchImpl(`${api.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
+    // The conversation's id, as the MCP calls and the context call send it: the server keeps "which folder is this conversation in" under it
+    // (folder links), so a session start without it never tells ODIN where the conversation is.
+    const res = await fetchImpl(`${api.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader() }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -303,7 +306,8 @@ async function main() {
     return;
   }
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
-  const out = await answer(input, { send: (path, body) => relayed(path, body, { direct: () => post(path, body, { auth }) }) });
+  const conversation = conversationHeader()["Odin-Conversation"];
+  const out = await answer(input, { send: (path, body) => relayed(path, body, { conversation, direct: () => post(path, body, { auth }) }) });
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
