@@ -70,3 +70,10 @@ details are in [odin/README.md](odin/README.md).
 
 ODIN is made by RESOLVE LABS PTE. LTD., Singapore. [viliha.com](https://viliha.com) ·
 [Privacy](https://viliha.com/privacy/) · [Terms](https://viliha.com/terms/)
+
+## One source for the packages, and a skill
+
+`manifest.json` holds what every agent package says about ODIN (name, version, author, links, the MCP address). `node tools/packages.mjs check`
+fails when a package says something else and `write` repairs it; each package keeps its host's own fields, and the ChatGPT package keeps the
+version it was submitted at. Run `node --test tools/` for its tests. `skills/odin/SKILL.md` is ODIN's skill for coding agents that have no
+hooks (installed like vercel/ai's, `npx skills add myviliha/odin-plugins`; not yet tried with ODIN's): it tells the agent to ask ODIN first, check before it acts, answer first, and keep secrets out of the chat.

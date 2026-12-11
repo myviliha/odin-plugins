@@ -24,6 +24,7 @@ import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
+import { folderHashes, machineId } from "./machine.mjs";
 import { prune, record, scopeOf } from "./session.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -135,7 +136,7 @@ export async function fetchContext({ api = process.env.VILIHA_API ?? "https://ap
   const base = api.replace(/\/+$/, "");
   try {
     // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
-    const where = ["company", "project", "focus", "remote", "session"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
+    const where = ["company", "project", "focus", "remote", "session", "machine", "folders"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
     const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader() }, signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
     const line = (await res.json().catch(() => null))?.line;
@@ -270,7 +271,10 @@ async function main() {
   record(input);
   if (input.hook_event_name === "SessionStart") prune();
   const remote = remoteOf(input.cwd ?? process.cwd());
-  const scope = { ...scopeOf(input.session_id), session: input.session_id, remote };
+  // The machine and the hashes of the folder and its parents (never a path): a folder the person linked to a project on this machine
+  // is found from them (folder links per machine).
+  const folders = folderHashes(input.cwd ?? process.cwd()).join(",");
+  const scope = { ...scopeOf(input.session_id), session: input.session_id, remote, machine: folders ? machineId() : null, folders };
   if (process.env.VILIHA_RECORD === "off") {
     // Recording paused: the prompt still hears who and where it is.
     const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ offset: now.offset, scope }), sent: now.text }) : null;
