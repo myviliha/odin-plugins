@@ -21,6 +21,8 @@ export const PATHS = new Set(["/v1/gate", "/v1/gate/session", "/v1/events"]);
 const IDLE_MS = 30 * 60 * 1000;
 /** The relay's own refusal (not its server, not its path): the hook then calls the server itself. */
 const REFUSED = { status: -1, body: {} };
+/** The only conversation id the relay forwards: ODIN's own (conversation.mjs). */
+const CONVERSATION = /^claude-code-[0-9a-f]{32}$/;
 const DEFAULT_API = "https://api.viliha.com";
 
 export const apiOf = (env = process.env) => (env.VILIHA_API ?? DEFAULT_API).replace(/\/+$/, "");
@@ -31,9 +33,12 @@ export function socketPath(platform = process.platform, user = userInfo().userna
 }
 
 /** One call to the server: `{ status, body }`, status 0 when it could not be reached in time. Never throws. */
-async function forward(api, auth, fetchImpl, path, body, ms) {
+async function forward(api, auth, fetchImpl, path, body, ms, conversation) {
   try {
-    const res = await fetchImpl(`${api}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
+    // The conversation's id comes from the hook (its parent is the agent's own process); the relay is a different process, so it could not
+    // work it out. Only the shape of ODIN's own id passes.
+    const headers = { "content-type": "application/json", authorization: `Bearer ${auth}`, ...(CONVERSATION.test(conversation ?? "") ? { "Odin-Conversation": conversation } : {}) };
+    const res = await fetchImpl(`${api}${path}`, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -65,7 +70,7 @@ export function serve({ api, auth, fetchImpl = fetch, idleMs = IDLE_MS, onIdle =
         return conn.end(`${JSON.stringify(REFUSED)}\n`);
       }
       if (req.api !== api || !PATHS.has(req.path)) return conn.end(`${JSON.stringify(REFUSED)}\n`);
-      const call = forward(api, auth, fetchImpl, req.path, req.body ?? {}, req.ms ?? 3000);
+      const call = forward(api, auth, fetchImpl, req.path, req.body ?? {}, req.ms ?? 3000, req.conversation);
       if (req.wait === false) return conn.end(`${JSON.stringify({ status: 202, body: {} })}\n`);
       conn.end(`${JSON.stringify(await call)}\n`);
     });
@@ -77,14 +82,14 @@ export function serve({ api, auth, fetchImpl = fetch, idleMs = IDLE_MS, onIdle =
 
 /** Ask the relay: `{ status, body }` (status 0 when the server did not answer the relay), or null when there is no relay, it refused,
  *  or it did not answer in time: the caller then calls the server itself. */
-export function viaRelay(path, body, { api = apiOf(), wait = true, ms = 3000, socket = socketPath() } = {}) {
+export function viaRelay(path, body, { api = apiOf(), wait = true, ms = 3000, socket = socketPath(), conversation } = {}) {
   return new Promise((done) => {
     let raw = "";
     const conn = createConnection(socket);
     const give = (v) => (conn.destroy(), done(v));
     conn.setTimeout(ms + 500, () => give(null));
     conn.setEncoding("utf8");
-    conn.on("connect", () => conn.write(`${JSON.stringify({ api, path, body, wait, ms })}\n`));
+    conn.on("connect", () => conn.write(`${JSON.stringify({ api, path, body, wait, ms, conversation })}\n`));
     conn.on("data", (c) => {
       raw += c;
       if (!raw.includes("\n")) return;
@@ -109,8 +114,8 @@ export function startRelay(env = process.env) {
 }
 
 /** Through the relay when it answers, else directly, starting a relay for next time. */
-export async function relayed(path, body, { direct, wait = true, ms = 3000, env = process.env, socket = socketPath(), start = startRelay } = {}) {
-  const r = await viaRelay(path, body, { api: apiOf(env), wait, ms, socket });
+export async function relayed(path, body, { direct, wait = true, ms = 3000, env = process.env, socket = socketPath(), start = startRelay, conversation } = {}) {
+  const r = await viaRelay(path, body, { api: apiOf(env), wait, ms, socket, conversation });
   if (r) return r;
   start(env);
   return direct();
