@@ -1,5 +1,17 @@
 # ODIN plugin changelog
 
+## 0.7.15 (2026-12-11)
+
+- Folder links per machine. The plugin keeps a random machine id in `~/.config/viliha/machine-id` (only the person can read it) and sends it, the
+  computer's name, the folder's name and a hash of the folder's path and of each parent's (never a path) when a session starts and with each
+  prompt's context request. ODIN registers the computer under the person's account, and a folder the person linked to a project on this
+  computer opens in that company and project with no repository needed. `odin_link_folder`, `odin_folder_links`, `odin_unlink_folder` and
+  `odin_forget_machine` are the agent's tools for it.
+- A folder ODIN cannot match no longer opens in the token's company. The session start says the token's company is only a default, loads no
+  company's working state, shows earlier work as background only, and, when the folder's name matches one of the person's projects in any
+  company, asks them to confirm it before switching (the PULSE folder that opened in another company, 2026-12-11).
+- Claude Code's install command names other agents it finds on the computer and says how to connect each; it changes none of them.
+
 ## 0.7.14 (2026-12-10)
 
 - ODIN sessions (REQ-SESSIONS). `/odin:session` starts a session limited to the company and projects you choose; `/odin:resume [id]`

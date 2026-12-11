@@ -15,9 +15,10 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testChange } from "./loosened.mjs";
+import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record } from "./latch.mjs";
 import { relayed } from "./relay.mjs";
 import { scopeOf } from "./session.mjs";
@@ -222,6 +223,14 @@ export function stillStopped(latch) {
   return `ODIN gate: refused. ${say}${since}\nODIN cannot be reached to say they run again, so this stays refused until it answers that they do. Reading goes on.`;
 }
 
+/** The session folder's own name (its last part, never the path), so ODIN can match a folder that has no repository to a project by its
+ *  name and ask the person to confirm. Nothing for the home or temporary folder, or the root: those say nothing about a project. */
+export function folderName(dir, at = {}) {
+  if (typeof dir !== "string" || !dir || dir === at.home || dir === at.tmp || dirname(dir) === dir) return null;
+  const name = basename(dir);
+  return name && name.length <= 120 ? name : null;
+}
+
 /** What the hook prints for one input, or null to say nothing. */
 export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles } = {}) {
   const project = env.VILIHA_PROJECT || null;
@@ -230,7 +239,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     const own = scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion() });
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }) });
     if (r.status !== 200) {
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
