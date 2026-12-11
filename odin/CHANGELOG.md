@@ -1,5 +1,13 @@
 # ODIN plugin changelog
 
+## 0.7.16 (2026-12-11)
+
+- Fix: linking a folder ("Hey Odin, link this folder to my project") failed in a real session with "this conversation never told ODIN which
+  folder it is in". The session start, and every call the gate makes, went to ODIN without the conversation's id, so ODIN could not keep the
+  folder under it. They now send the same `Odin-Conversation` id as the MCP calls and the context call, directly and through the relay (the
+  hook works the id out and the relay forwards it only when it has ODIN's own shape). Update to this version, then start a new session in the
+  folder to link it.
+
 ## 0.7.15 (2026-12-11)
 
 - Folder links per machine. The plugin keeps a random machine id in `~/.config/viliha/machine-id` (only the person can read it) and sends it, the
