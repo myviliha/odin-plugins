@@ -1,5 +1,15 @@
 # ODIN plugin changelog
 
+## 0.7.17 (2026-12-14)
+
+- Customer prompts into ODIN context. `/odin:prompts` reads a prompt (pasted, a file or folder, or the repository's CLAUDE.md, AGENTS.md and
+  Cursor rules) as a bundle: rules, decisions and requirements become drafts for a person to accept; facts, procedures, templates and
+  examples are kept with the tools that hold them; a role and a one-off task stay in the prompt. It shows what it found first
+  (`odin_convert_prompts` with `dry_run`) and writes only on a yes. The same statement in several files is merged, and a statement that
+  says the opposite of one already in the record is flagged. Credentials are left out.
+- `/odin:drift` checks the prompt files against the accepted record on demand (`odin_check_prompt_files`): what the record already holds,
+  what the files say that it does not, what contradicts it, and whether the ODIN block in a file is out of date.
+
 ## 0.7.16 (2026-12-11)
 
 - Fix: linking a folder ("Hey Odin, link this folder to my project") failed in a real session with "this conversation never told ODIN which
