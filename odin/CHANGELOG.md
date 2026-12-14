@@ -1,5 +1,10 @@
 # ODIN plugin changelog
 
+## 0.7.18 (2026-12-14)
+
+- `/odin:probe` checks that ODIN's gate holds on this project (`odin_probe_gate`): sample actions put to ODIN's rules, nothing run, nothing
+  written. It says what held and what it does not test (whether this computer has the plugin; an agent running without it).
+
 ## 0.7.17 (2026-12-14)
 
 - Customer prompts into ODIN context. `/odin:prompts` reads a prompt (pasted, a file or folder, or the repository's CLAUDE.md, AGENTS.md and
