@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.19 (2026-12-14)
+
+- `/odin:knowledge` shows what a project's documents say (`odin_brain`): where they disagree, which are copies, the topics and sources. For a
+  language ODIN's patterns do not read, the agent reads the documents and sends the quantities it finds (`odin_record_claims`, each checked
+  word for word against the document). The agent never settles a conflict or chooses a copy: the person does.
+
 ## 0.7.18 (2026-12-14)
 
 - `/odin:probe` checks that ODIN's gate holds on this project (`odin_probe_gate`): sample actions put to ODIN's rules, nothing run, nothing
