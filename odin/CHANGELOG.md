@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.20 (2026-12-14)
+
+- `/odin:graph` shows how a project's documents connect (`odin_knowledge_graph`): who made, read, asked about and shared each, and when, in
+  order. `odin_save_context` saves what a person read or shared where ODIN cannot see it (a web page and the questions asked, a message in
+  Slack), private unless the person says to show it to the project. A person sees their own reading; colleagues' reading shows only when
+  the project turns it on (`odin_set_activity_sharing`).
+
 ## 0.7.19 (2026-12-14)
 
 - `/odin:knowledge` shows what a project's documents say (`odin_brain`): where they disagree, which are copies, the topics and sources. For a
