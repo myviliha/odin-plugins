@@ -1,16 +1,18 @@
 {
   "mcpServers": {
     "odin": {
+      "type": "streamable-http",
       "url": "https://api.viliha.com/mcp",
       "extensions": {
         "com.openai": {
           "auth": {
             "type": "oauth",
+            "authorizationUrl": "https://api.viliha.com/oauth/authorize",
+            "tokenUrl": "https://api.viliha.com/oauth/token",
+            "registrationUrl": "https://api.viliha.com/oauth/register",
             "client": {
               "mode": "dcr"
-            },
-            "authorizationServerBase": "https://api.viliha.com",
-            "resource": "https://api.viliha.com/mcp"
+            }
           }
         }
       }
