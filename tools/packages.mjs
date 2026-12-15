@@ -29,7 +29,7 @@ export const targets = (m) => {
     "gemini-extension.json": [["name", m.name], ["version", version("gemini-extension.json")], ["mcpServers/odin/httpUrl", m.mcp.url]],
     "odin/.mcp.json": [["mcpServers/odin/url", m.mcp.url]],
     "odin/mcp.json": [["mcpServers/odin/url", m.mcp.url]],
-    "openai/.mcp.json": [["mcpServers/odin/url", m.mcp.url], ["mcpServers/odin/extensions/com.openai/auth/authorizationServerBase", m.mcp.authorizationServer], ["mcpServers/odin/extensions/com.openai/auth/resource", m.mcp.url]],
+    "openai/.mcp.json": [["mcpServers/odin/type", "streamable-http"], ["mcpServers/odin/url", m.mcp.url], ["mcpServers/odin/extensions/com.openai/auth/authorizationUrl", `${m.mcp.authorizationServer}/oauth/authorize`], ["mcpServers/odin/extensions/com.openai/auth/tokenUrl", `${m.mcp.authorizationServer}/oauth/token`], ["mcpServers/odin/extensions/com.openai/auth/registrationUrl", `${m.mcp.authorizationServer}/oauth/register`]],
   };
 };
 
