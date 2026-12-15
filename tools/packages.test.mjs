@@ -40,5 +40,5 @@ test("the ChatGPT package keeps its pinned version while the others follow the m
   assert.equal(read(dir, "odin/plugin.json").version, "9.9.9");
   assert.equal(read(dir, "odin/.claude-plugin/plugin.json").version, "9.9.9");
   assert.equal(read(dir, "gemini-extension.json").version, "9.9.9");
-  assert.equal(read(dir, "openai/.codex-plugin/plugin.json").version, "0.7.2", "pinned: the store listing moves only when it is resubmitted");
+  assert.equal(read(dir, "openai/.codex-plugin/plugin.json").version, "1.0.1", "pinned: the store listing moves only when it is resubmitted");
 });
