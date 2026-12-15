@@ -1,6 +1,6 @@
 {
   "name": "odin",
-  "version": "0.7.2",
+  "version": "1.0.1",
   "description": "ODIN gives ChatGPT your company's projects, requirements, decisions, rules and audits, answered with the source of each answer.",
   "author": {
     "name": "RESOLVE LABS PTE. LTD.",
@@ -19,6 +19,7 @@
     "knowledge",
     "mcp"
   ],
+  "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "ODIN",
