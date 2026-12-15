@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.21 (2026-12-15)
+
+- The line at the top of each reply now follows the session the tools are in. Claude Code runs a hook through a shell, so a hook named its
+  conversation by that throwaway shell and never found the session the tools had attached: the line said another company and "No
+  session" while the calls were in the right company and session. Every hook now starts with `exec`, so a hook and the tools name the
+  same conversation.
+
 ## 0.7.20 (2026-12-14)
 
 - `/odin:graph` shows how a project's documents connect (`odin_knowledge_graph`): who made, read, asked about and shared each, and when, in
