@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.24 (2026-12-16)
+
+- `/odin:map` sends a large scan in several requests, each under the server's 1 MiB; before, a scan of a few thousand files went in one
+  request and was refused (413). It also works with the plugin's own sign-in, once ODIN's server has ODIN-655: that sign-in stays
+  read-only and may send the code map only.
+
 ## 0.7.23 (2026-12-16)
 
 - `/odin:plugin <plugin> configure` walks a connection step by step in any plugin, AWS, Google Cloud and Azure included, and
