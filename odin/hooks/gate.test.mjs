@@ -1,0 +1,137 @@
+// Run: node --test odin/hooks/
+// Characterisation of the gate as it behaves for Claude Code today (ODIN-251, step 1). These tests pin what `answer` says for each
+// kind of server reply, so the split into a core and one adapter per agent (REQ-AGENT-PARITY 4a) can be shown to change nothing for
+// Claude Code. Nothing here reaches the network, the disk or git: the server, the place, the latch and the file lists are given.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { acts, answer, folderName, LOCAL_READS, slim, stillStopped } from "./gate.mjs";
+import { empty, record } from "./latch.mjs";
+
+const memoryLatch = (state = null) => ({ state, read() { return this.state; }, write(s) { this.state = s; }, clear() { this.state = null; } });
+const place = () => ({ remote: "git@example.com:acme/app.git", root: "/work/app", branch: "main" });
+const input = (over = {}) => ({ hook_event_name: "PreToolUse", session_id: "gate-test-no-such-session", cwd: "/work/app", tool_name: "Bash", tool_input: { command: "ls" }, ...over });
+const ask = (input_, reply, extra = {}) => {
+  const calls = [];
+  const send = async (path, body) => { calls.push({ path, body }); return reply; };
+  return answer(input_, { env: {}, place, send, latch: extra.latch ?? memoryLatch(), files: () => [], staged: () => [] }).then((out) => ({ out, calls }));
+};
+
+test("a deny from the server reaches Claude Code as a deny with the server's reason", async () => {
+  const { out } = await ask(input(), { status: 200, body: { decision: "deny", reason: "ODIN gate: refused. Not allowed." } });
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: "ODIN gate: refused. Not allowed." } });
+});
+
+test("an ask from the server is an ask, and any other word is a deny", async () => {
+  const held = await ask(input(), { status: 200, body: { decision: "ask", reason: "A person must approve." } });
+  assert.equal(held.out.hookSpecificOutput.permissionDecision, "ask");
+  assert.equal(held.out.hookSpecificOutput.permissionDecisionReason, "A person must approve.");
+  const odd = await ask(input(), { status: 200, body: { decision: "hold", reason: "r" } });
+  assert.equal(odd.out.hookSpecificOutput.permissionDecision, "deny");
+});
+
+test("a plain allow says nothing, so the agent's own permissions apply", async () => {
+  const { out } = await ask(input(), { status: 200, body: { decision: "allow" } });
+  assert.equal(out, null);
+});
+
+test("an allow with a reason goes ahead and tells the agent, and grants nothing", async () => {
+  const { out } = await ask(input(), { status: 200, body: { decision: "allow", reason: "A colleague is editing this file." } });
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "A colleague is editing this file." } });
+});
+
+test("what is sent is the tool's name, the command or path and where it runs, never a file's content", async () => {
+  const { calls } = await ask(input({ tool_name: "Edit", tool_input: { file_path: "/work/app/a.rs", old_string: "SECRET", new_string: "SECRET2", content: "SECRET3" } }), { status: 200, body: { decision: "allow" } });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/v1/gate");
+  assert.equal(calls[0].body.tool_name, "Edit");
+  assert.equal(calls[0].body.source, "claude-code");
+  assert.deepEqual(calls[0].body.tool_input.file_path, "/work/app/a.rs");
+  assert.ok(!JSON.stringify(calls[0].body).includes("SECRET"));
+  assert.equal(calls[0].body.remote, "git@example.com:acme/app.git");
+});
+
+test("a tool that only reads files here is never sent to the server", async () => {
+  for (const tool of LOCAL_READS) {
+    const { out, calls } = await ask(input({ tool_name: tool, tool_input: { file_path: "/x" } }), { status: 200, body: { decision: "deny", reason: "never asked" } });
+    assert.equal(out, null);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("an event that is not a tool call or a session start says nothing and asks nothing", async () => {
+  for (const name of ["PostToolUse", "UserPromptSubmit", "Stop"]) {
+    const { out, calls } = await ask(input({ hook_event_name: name }), { status: 200, body: { decision: "deny", reason: "x" } });
+    assert.equal(out, null);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("a server that cannot be reached lets the call go ahead and tells the person the gate did not check it", async () => {
+  const { out } = await ask(input(), { status: 0, body: {} });
+  assert.deepEqual(out, { systemMessage: "ODIN could not be reached: Bash ran without the gate's check." });
+});
+
+test("a server that answers with an error and no latch says nothing", async () => {
+  const { out } = await ask(input(), { status: 500, body: {} });
+  assert.equal(out, null);
+});
+
+test("the company's kill switch: once told its agents are stopped, a call that acts is refused even when the server is away", async () => {
+  const latch = memoryLatch();
+  const stopped = await ask(input(), { status: 200, body: { decision: "deny", reason: "ODIN gate: refused. Stopped by an administrator.\nmore", rule: "agents-stopped", agents_stopped: true, company: "c1" } }, { latch });
+  assert.equal(stopped.out.hookSpecificOutput.permissionDecision, "deny");
+  assert.ok(latch.state?.companies?.c1, "the latch was written");
+  const away = await ask(input(), { status: 0, body: {} }, { latch });
+  assert.equal(away.out.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(away.out.hookSpecificOutput.permissionDecisionReason, /^ODIN gate: refused\. Stopped by an administrator\./);
+  assert.match(away.out.hookSpecificOutput.permissionDecisionReason, /Reading goes on\.$/);
+});
+
+test("while stopped and the server is away, reading still goes on and a fresh answer that they run again lifts the stop", async () => {
+  const latch = memoryLatch(record(empty(), "c1", true, "Stopped."));
+  const read = await ask(input({ tool_name: "WebSearch", tool_input: {} }), { status: 0, body: {} }, { latch });
+  assert.deepEqual(read.out, { systemMessage: "ODIN could not be reached: WebSearch ran without the gate's check." });
+  const lifted = await ask(input(), { status: 200, body: { decision: "allow", agents_stopped: false, company: "c1" } }, { latch });
+  assert.equal(lifted.out, null);
+  assert.deepEqual(latch.state?.companies ?? {}, {});
+});
+
+test("a session start sends the project's context to the server and returns it as the session's context", async () => {
+  const { out, calls } = await ask({ hook_event_name: "SessionStart", session_id: "gate-test-no-such-session", cwd: "/work/app" }, { status: 200, body: { context: "Rules: be kind." } });
+  assert.equal(calls[0].path, "/v1/gate/session");
+  assert.deepEqual(out, { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "Rules: be kind." } });
+});
+
+test("a session start whose server is away says so, and a setup notice from the server is shown to the person too", async () => {
+  const away = await ask({ hook_event_name: "SessionStart", session_id: "gate-test-no-such-session", cwd: "/work/app" }, { status: 0, body: {} });
+  assert.match(away.out.systemMessage, /ODIN could not be reached/);
+  const notice = await ask({ hook_event_name: "SessionStart", session_id: "gate-test-no-such-session", cwd: "/work/app" }, { status: 200, body: { context: "c", notice: { say: "Finish setup." } } });
+  assert.equal(notice.out.systemMessage, "Finish setup.");
+});
+
+test("slim keeps what runs and where, and drops content", () => {
+  assert.deepEqual(slim({ command: "ls", file_path: "/a", content: "x", old_string: "y", path: "/p", url: "https://e", n: 3 }), { command: "ls", file_path: "/a", path: "/p", url: "https://e" });
+});
+
+test("acts: an unknown tool acts, a known read does not, and an MCP tool is judged by the words in its name", () => {
+  assert.equal(acts("Bash"), true);
+  assert.equal(acts("Edit"), true);
+  assert.equal(acts("Read"), false);
+  assert.equal(acts("WebSearch"), false);
+  assert.equal(acts("mcp__other__list_items"), false);
+  assert.equal(acts("mcp__other__delete_item"), true);
+  assert.equal(acts("mcp__other__mystery"), true);
+});
+
+test("the stop message names the reason and says reading goes on", () => {
+  const m = stillStopped({ say: "Stopped by Eric.", since: "2026-12-16T01:00:00Z" });
+  assert.match(m, /^ODIN gate: refused\. Stopped by Eric\. \(told at 2026-12-16T01:00:00Z\)/);
+  assert.match(m, /Reading goes on\.$/);
+});
+
+test("folderName gives a folder's own name, and nothing for the home, a temporary folder or the root", () => {
+  assert.equal(folderName("/work/app", {}), "app");
+  assert.equal(folderName("/home/a", { home: "/home/a" }), null);
+  assert.equal(folderName("/tmp/x", { tmp: "/tmp/x" }), null);
+  assert.equal(folderName("/", {}), null);
+});
