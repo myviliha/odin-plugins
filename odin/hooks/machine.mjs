@@ -38,7 +38,9 @@ export function machineId(env = process.env) {
 /** The computer's name for the person to recognise it by ("Sam's MacBook"), without a trailing .local. */
 export function hostName() {
   try {
-    return hostname().replace(/\.local$/i, "").slice(0, 120) || null;
+    const name = hostname().replace(/\.local$/i, "").slice(0, 120);
+    // a network address is not a name a person recognises: some networks hand a computer its address as its hostname
+    return name && !/^[0-9.]+$|^[0-9a-f:]+:[0-9a-f:]*$/i.test(name) ? name : null;
   } catch {
     return null;
   }
