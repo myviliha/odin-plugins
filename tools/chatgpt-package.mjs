@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { root } from "./packages.mjs";
+import { checkZip } from "./chatgpt-validate.mjs";
 
 const src = join(root, "openai");
 const codex = JSON.parse(readFileSync(join(src, ".codex-plugin/plugin.json"), "utf8"));
@@ -43,7 +44,9 @@ if (import.meta.url === pathToFileURLSafe(process.argv[1])) {
     cpSync(join(src, "assets"), join(stage, "assets"), { recursive: true });
     const out = resolve(process.argv[2] ?? `odin-chatgpt-plugin-${codex.version}.zip`);
     rmSync(out, { force: true });
-    execFileSync("zip", ["-q", "-r", "-X", out, "plugin.json", "mcp.json", "skills", "assets", "-x", "*.DS_Store"], { cwd: stage });
+    execFileSync("zip", ["-q", "-r", "-X", "-D", out, "plugin.json", "mcp.json", "skills", "assets", "-x", "*.DS_Store"], { cwd: stage });
+    const broken = checkZip(out);
+    if (broken.length) throw new Error(`the archive breaks OpenAI's documented rules:\n  ${broken.join("\n  ")}`);
     console.log(out);
   } finally {
     rmSync(stage, { recursive: true, force: true });
