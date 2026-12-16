@@ -6,6 +6,8 @@ import { findingsFor } from "./health.mjs";
 import { callsOf, endpointsOf, matchCall, screenOf } from "./routes.mjs";
 
 export const CHUNK = 5000;
+/** ODIN's gateway takes 1 MiB a request (ODIN_GATEWAY_MAX_BODY); this stays under it. */
+export const MAX_BYTES = 900 * 1024;
 
 /** Scan one repository: { parts, items }. `name` is the repo's id segment. */
 export function scanRepo(repo, name = basename(repo), { list = listFiles, read = readFact } = {}) {
@@ -76,15 +78,42 @@ export function scanRoot(root, { depth = 3, ...deps } = {}) {
   return all;
 }
 
-/** Split a scan into deltas of at most `size` items; parts and deleted ids travel with the first. */
-export function toDeltas(scan, previous = {}, { request, size = CHUNK } = {}) {
+/**
+ * Split a scan into deltas the server takes: at most `size` items and removed ids, and at most `bytes` of JSON each (ODIN-655). A
+ * removed file whose content a new item carries travels with that item, so the server sees a move. One item over `bytes` goes alone.
+ */
+export function toDeltas(scan, previous = {}, { request, size = CHUNK, bytes = MAX_BYTES } = {}) {
   const current = new Set(scan.items.map((i) => i.id));
-  const deleted = Object.keys(previous).filter((id) => !current.has(id));
+  const gone = new Set(Object.keys(previous).filter((id) => !current.has(id)));
+  const goneByHash = new Map([...gone].map((id) => [previous[id], id]));
   const deltas = [];
-  for (let i = 0; i < Math.max(scan.items.length, 1); i += size) {
-    const first = i === 0;
-    deltas.push({ source: "code", ...(request ? { request } : {}), parts: first ? scan.parts : [], items: scan.items.slice(i, i + size), deleted: first ? deleted : [] });
-  }
+  let d;
+  let used;
+  const open = () => {
+    d = { source: "code", ...(request ? { request } : {}), parts: [], items: [], deleted: [] };
+    used = Buffer.byteLength(JSON.stringify(d));
+    deltas.push(d);
+  };
+  const put = ({ parts = [], items = [], deleted = [] }) => {
+    const weight = [...parts, ...items, ...deleted].reduce((n, v) => n + Buffer.byteLength(JSON.stringify(v)) + 1, 0);
+    const held = d.items.length + d.deleted.length;
+    if (held + d.parts.length > 0 && (used + weight > bytes || held + items.length + deleted.length > size)) open();
+    d.parts.push(...parts);
+    d.items.push(...items);
+    d.deleted.push(...deleted);
+    used += weight;
+  };
+  const moves = scan.items.map((i) => {
+    const from = goneByHash.get(i.hash);
+    if (from === undefined) return { items: [i] };
+    goneByHash.delete(i.hash);
+    gone.delete(from);
+    return { items: [i], deleted: [from] };
+  });
+  open();
+  for (const p of scan.parts) put({ parts: [p] });
+  for (const id of gone) put({ deleted: [id] });
+  for (const m of moves) put(m);
   return deltas;
 }
 
