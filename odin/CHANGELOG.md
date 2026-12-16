@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.22 (2026-12-16)
+
+- The line at the top of a reply no longer depends on how the hook names its conversation. When the tools put a conversation in an ODIN
+  session (start, resume or fork), the hook keeps that session id and sends it with its context request; ODIN checks it is the
+  person's own live session and answers the same company, project and session the tools show. The answer also says which rule decided
+  it. Any agent's adapter can do the same: ODIN, not the plugin, decides (REQ-SESSIONS 9a).
+
 ## 0.7.21 (2026-12-15)
 
 - The line at the top of each reply now follows the session the tools are in. Claude Code runs a hook through a shell, so a hook named its
