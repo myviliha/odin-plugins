@@ -220,28 +220,51 @@ export function askOut(hook, body, reply = null) {
  * Whether this turn changed the work without keeping the working state (ODIN-343): it edited files or committed, pushed, merged or
  * released, and never called odin_update_working_state. Read from the transcript since the person's last prompt (read only).
  */
-export function stateOwed(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
-  try {
-    const lines = read(transcriptPath).split("\n").filter((l) => l.trim());
-    let changed = false;
-    let kept = false;
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const e = JSON.parse(lines[i]);
-      const c = e?.message?.content;
-      if (e?.type === "user" && !e.isMeta && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text")))) break;
-      if (e?.type !== "assistant" || !Array.isArray(c)) continue;
-      for (const b of c) {
-        if (b?.type !== "tool_use") continue;
-        const name = String(b.name ?? "");
-        if (name.endsWith("odin_update_working_state")) kept = true;
-        if (EDITS.has(name)) changed = true;
-        if (name === "Bash" && /\bgit\s+(commit|push|merge)\b|\bglab\s+mr\s+(create|merge)\b|\bgh\s+pr\s+(create|merge)\b/.test(String(b.input?.command ?? ""))) changed = true;
-      }
+const WORK = /\bgit\s+(commit|push|merge)\b|\bglab\s+mr\s+(create|merge)\b|\bgh\s+pr\s+(create|merge)\b/;
+
+/** What this turn did since the person's last prompt: whether it changed the work, and whether it kept the working state. */
+function turnWork(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
+  const lines = read(transcriptPath).split("\n").filter((l) => l.trim());
+  let changed = false;
+  let kept = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const e = JSON.parse(lines[i]);
+    const c = e?.message?.content;
+    if (e?.type === "user" && !e.isMeta && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text")))) break;
+    if (e?.type !== "assistant" || !Array.isArray(c)) continue;
+    for (const b of c) {
+      if (b?.type !== "tool_use") continue;
+      const name = String(b.name ?? "");
+      if (name.endsWith("odin_update_working_state")) kept = true;
+      if (EDITS.has(name)) changed = true;
+      if (name === "Bash" && WORK.test(String(b.input?.command ?? ""))) changed = true;
     }
+  }
+  return { changed, kept };
+}
+
+export function stateOwed(transcriptPath, read) {
+  try {
+    const { changed, kept } = turnWork(transcriptPath, read);
     return changed && !kept;
   } catch {
     return false;
   }
+}
+
+/**
+ * Right after a commit, push, merge or merge request, while the agent is still working, remind it to keep the working state: said here,
+ * in the turn, it is a line of context; left to the Stop hook it ends the turn with "Stop hook reported a problem" (Suman 2026-12-16).
+ */
+export function workOut(hook, input, kept) {
+  if (hook !== "PostToolUse" || input?.tool_name !== "Bash" || kept) return null;
+  if (!WORK.test(String(input?.tool_input?.command ?? ""))) return null;
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      additionalContext: "ODIN: that changed the work. Call odin_update_working_state now with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking; then carry on.",
+    },
+  };
 }
 
 /** The Stop hook's answer when the working state is owed: the turn continues once, to update it (never twice in a row). */
@@ -264,7 +287,15 @@ async function main() {
   // The working state is kept before a turn that changed the work ends (ODIN-343), unless recording is off.
   const owed = process.env.VILIHA_RECORD !== "off" && input.hook_event_name === "Stop" && input.transcript_path ? stateOwed(input.transcript_path) : false;
   const hold = stateOut(input.hook_event_name, owed, input.stop_hook_active === true);
-  if (done || hold) process.stdout.write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}) }));
+  let remind = null;
+  if (process.env.VILIHA_RECORD !== "off" && input.hook_event_name === "PostToolUse" && input.transcript_path) {
+    try {
+      remind = workOut(input.hook_event_name, input, turnWork(input.transcript_path).kept);
+    } catch {
+      remind = null;
+    }
+  }
+  if (done || hold || remind) process.stdout.write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
   const prompt = input.hook_event_name === "UserPromptSubmit";
   const now = clock();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
