@@ -1,5 +1,15 @@
 # ODIN plugin changelog
 
+## 0.7.23 (2026-12-16)
+
+- `/odin:plugin <plugin> configure` walks a connection step by step in any plugin, AWS, Google Cloud and Azure included, and
+  `/odin:plugin <plugin> <action>` runs one action, showing only what the person's ODIN permission allows; a change is held for
+  approval. `/odin:do <what>` does anything else the console can do, through the matching ODIN tool, within the same permission
+  (ODIN-647). The tools they use (`odin_cloud_setup`, `odin_connect_cloud`) work in every agent, not only Claude Code.
+- The reminder to keep the working state now comes right after a commit, push, merge or merge request, as a line of context while the agent
+  is still working. Before, it only came when the turn ended, and showed as "Stop hook reported a problem" (ODIN-343). The end-of-turn
+  hold stays as the fallback.
+
 ## 0.7.22 (2026-12-16)
 
 - The line at the top of a reply no longer depends on how the hook names its conversation. When the tools put a conversation in an ODIN
