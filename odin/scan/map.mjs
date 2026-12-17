@@ -3,10 +3,13 @@
  * /odin:map: scan the code under a folder and send its structure (never source text) to ODIN's Company Map.
  *   node map.mjs --project <id> [--root <dir>] [--request <text>] [--depth n] [--dry-run] [--json]
  *   VILIHA_API / VILIHA_TOKEN as the hooks. VILIHA_RECORD=off or VILIHA_MAP=off: nothing is sent.
- * The last sent ids and hashes are kept in <root>/.odin/map-cache.json (that folder ignores itself) so removed files are reported.
+ * The last sent ids and hashes are kept outside the repository, in ~/.config/viliha/map (VILIHA_MAP_DIR), one file per scanned folder,
+ * so removed files are reported and only what changed is sent again. Nothing of ODIN's is written into the scanned folder.
  * Standard library only.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { token } from "../hooks/stream.mjs";
@@ -27,24 +30,42 @@ export function parseArgs(argv) {
 
 export const paused = (env = process.env) => env.VILIHA_RECORD === "off" || env.VILIHA_MAP === "off";
 
-const cachePath = (root) => join(root, ".odin", "map-cache.json");
-export function readCache(root, project) {
+export const cacheDir = (env = process.env) => env.VILIHA_MAP_DIR || join(homedir(), ".config", "viliha", "map");
+const cachePath = (root, env = process.env) => join(cacheDir(env), `${createHash("sha256").update(resolve(root)).digest("hex").slice(0, 32)}.json`);
+const readAll = (file) => {
   try {
-    return JSON.parse(readFileSync(cachePath(root), "utf8"))[project] ?? {};
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch {
-    return {};
+    return null;
+  }
+};
+
+/** Older versions kept the cache inside the repository (<root>/.odin): take it over once and remove what we left there. */
+function takeOver(root, env) {
+  const old = join(root, ".odin");
+  const file = join(old, "map-cache.json");
+  if (!existsSync(file)) return;
+  const was = readAll(file);
+  if (was && !existsSync(cachePath(root, env))) {
+    mkdirSync(cacheDir(env), { recursive: true, mode: 0o700 });
+    writeFileSync(cachePath(root, env), JSON.stringify(was), { mode: 0o600 });
+  }
+  rmSync(file, { force: true });
+  try {
+    if (readdirSync(old).every((n) => n === ".gitignore")) rmSync(old, { recursive: true, force: true });
+  } catch {
+    // leave it
   }
 }
-export function writeCache(root, project, ids) {
-  let all = {};
-  try {
-    all = JSON.parse(readFileSync(cachePath(root), "utf8"));
-  } catch {
-    // first run
-  }
-  mkdirSync(join(root, ".odin"), { recursive: true });
-  writeFileSync(join(root, ".odin", ".gitignore"), "*\n");
-  writeFileSync(cachePath(root), JSON.stringify({ ...all, [project]: ids }));
+
+export function readCache(root, project, env = process.env) {
+  takeOver(root, env);
+  return (readAll(cachePath(root, env)) ?? {})[project] ?? {};
+}
+export function writeCache(root, project, ids, env = process.env) {
+  const all = readAll(cachePath(root, env)) ?? {};
+  mkdirSync(cacheDir(env), { recursive: true, mode: 0o700 });
+  writeFileSync(cachePath(root, env), JSON.stringify({ ...all, [project]: ids }), { mode: 0o600 });
 }
 
 /** Run one scan: returns { summary, sent, reports, error }. Never sends when dry, paused, or without a token. */
@@ -53,7 +74,7 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
   const project = opts.project ?? env.VILIHA_PROJECT;
   if (!project) return { error: "no project: pass --project <id>" };
   const scan = scanRoot(root, { depth: opts.depth });
-  const deltas = toDeltas(scan, readCache(root, project), { request: opts.request });
+  const deltas = toDeltas(scan, readCache(root, project, env), { request: opts.request });
   const out = { summary: summary(scan, deltas), sent: false, reports: [] };
   if (opts.dry) return out;
   if (paused(env)) return { ...out, error: "ODIN recording is off for you: nothing was sent" };
@@ -70,7 +91,7 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
     if (res.status < 200 || res.status >= 300) return { ...out, error: `the server answered ${res.status}`, reports: [...out.reports, body] };
     out.reports.push(body);
   }
-  writeCache(root, project, hashes(scan));
+  writeCache(root, project, hashes(scan), env);
   return { ...out, sent: true };
 }
 

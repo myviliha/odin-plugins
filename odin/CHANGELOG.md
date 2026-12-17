@@ -1,5 +1,13 @@
 # ODIN plugin changelog
 
+## 0.7.25 (2026-12-17)
+
+- Nothing of ODIN's is written into your repository any more. The map scan kept its list of sent files in a hidden folder inside the
+  scanned folder; it now keeps it in your own configuration folder (`~/.config/viliha/map`), so a scan is as quick as before and the
+  repository stays a normal repository. A folder an older version left behind is taken over once and removed.
+- `/odin:export` is gone: ODIN no longer writes rule files (AGENTS.md, CLAUDE.md, Cursor rules) into a repository. Your agent gets the
+  rules from ODIN while you are signed in. `/odin:import` still reads your own files and writes nothing.
+
 ## 0.7.24 (2026-12-16)
 
 - `/odin:map` sends a large scan in several requests, each under the server's 1 MiB; before, a scan of a few thousand files went in one
