@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.26 (2026-12-17)
+
+- The Plugin has a new licence. It is no longer MIT: it may be used only with the ODIN service, under an account in good standing,
+  and may not be copied, changed, passed on or run against another server. Versions published before 0.7.26 stay under MIT for the
+  people who already have them. Nothing else changes in how the plugin works.
+
 ## 0.7.25 (2026-12-17)
 
 - Nothing of ODIN's is written into your repository any more. The map scan kept its list of sent files in a hidden folder inside the

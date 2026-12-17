@@ -1,21 +1,55 @@
-MIT License
+[DRAFT FOR COUNSEL: not final until a lawyer has read it. Delete this line before release.]
 
-Copyright (c) 2026 RESOLVE LABS PTE. LTD.
+ODIN PLUGIN LICENCE, version 1.0
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Copyright (c) 2026 RESOLVE LABS PTE. LTD. ("Resolve Labs"). All rights reserved.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This licence covers the ODIN plugin, its commands, hooks, scripts, documents and every other file in this repository (the
+"Plugin"). It applies to version 0.7.26 and later. By installing or using the Plugin you accept it.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+1. What you may do
+   Resolve Labs gives you a limited, non-exclusive, non-transferable, revocable licence to install the Plugin on devices you
+   control and to run it, only to use the ODIN service (the "Service") under an ODIN account that is in good standing and
+   within the plan you have paid for or been given.
+
+2. What you may not do
+   You may not:
+   a. copy the Plugin, except the copies that installing it makes and ordinary backups;
+   b. change it, or make anything based on it;
+   c. give, sell, rent, lend, publish, host or sublicense it, or let anyone else use your copy;
+   d. run it against any server other than the Service, or build or run anything that imitates the Service;
+   e. take out, extract or publish any part of it, such as its lists, rules, checks or reasoning, or study its workings in
+      order to rebuild them; where the law gives you a right to do this that cannot be taken away, you may do only what that
+      right allows;
+   f. remove or hide any notice of ownership, or use Resolve Labs's or ODIN's names or marks to suggest an endorsement;
+   g. use the Plugin, or what you learn from it, to build or improve a product that competes with the Service.
+
+3. Ownership
+   Resolve Labs owns the Plugin and the Service and every right in them that this licence does not give you. Nothing here
+   transfers ownership. If you send suggestions about the Plugin or the Service, Resolve Labs may use them freely, without
+   payment or credit.
+
+4. When this licence ends
+   It ends at once if your ODIN account or subscription ends, or if you break any part of it. You must then stop using the
+   Plugin and delete every copy. Sections 3, 6, 7 and 8 continue after it ends.
+
+5. Earlier versions
+   Copies of the Plugin published before version 0.7.26 under the MIT licence stay under that licence for the people who
+   already have them. This licence does not change that. It applies to this version and every later one.
+
+6. No warranty
+   The Plugin is provided "as is", without any promise of any kind, express or implied, including that it is fit for a
+   purpose, free of errors or always available. The Plugin only works while the Service can be reached.
+
+7. Limit of liability
+   To the fullest extent the law allows, Resolve Labs is not liable for any indirect, incidental, special or consequential
+   loss, or for lost profit, data or goodwill, arising from the Plugin. Its total liability for anything arising from the
+   Plugin is limited to the amount you paid for the Service in the twelve months before the claim. Nothing in this licence
+   limits a liability that cannot be limited by law.
+
+8. Law and courts
+   This licence is governed by the laws of Singapore. The courts of Singapore have exclusive jurisdiction over any dispute
+   about it.
+
+9. Contact
+   Questions about this licence, or a request for another licence, go to support@viliha.com.
