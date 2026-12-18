@@ -8,5 +8,5 @@
   "license": "SEE LICENSE IN LICENSE",
   "mcp": { "url": "https://api.viliha.com/mcp", "authorizationServer": "https://api.viliha.com" },
   "pages": { "privacy": "https://viliha.com/privacy/", "terms": "https://viliha.com/terms/", "support": "https://viliha.com/support/" },
-  "pins": { "openai/.codex-plugin/plugin.json": "1.0.1" }
+  "pins": { "openai/.codex-plugin/plugin.json": "1.0.2" }
 }
