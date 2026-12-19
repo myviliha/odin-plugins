@@ -3,7 +3,10 @@
  * switch of company or project made in one session must not decide where another is. When a session calls odin_switch_company or
  * odin_set_focus, the PostToolUse hook keeps the choice here, keyed by the session's id, and every context and gate request of that
  * session sends it back (`company`, `project`, `focus`) beside the folder's remote. A session that chose nothing sends nothing and
- * follows its folder, then the person's default. The file holds two ids and a time, nothing secret, and is a few bytes:
+ * follows its folder, then the person's default.
+ * The ODIN session (`S-XXXXXX`) the tools put the conversation in is kept here too and sent as the `Odin-Session` header on every
+ * gate, events and context call (REQ-DEVICE-GRANTS FR-15, ODIN-686): the session is the boundary, and its company is the one the
+ * server uses, so inside a session no company choice is sent. A server older than ODIN-686 ignores the header. The file holds two ids and a time, nothing secret, and is a few bytes:
  *   ~/.config/viliha/sessions/<session id>.json     (VILIHA_SESSIONS_DIR moves it)
  * Files not touched for VILIHA_SESSION_KEEP_DAYS (7) are removed. Every function is silent and never throws: without the file the
  * session simply follows its folder. Standard library only.
@@ -110,11 +113,15 @@ export function record(input, opts = {}) {
   return choice && write(id, choice, opts) ? choice : null;
 }
 
-/** The fields a request carries for this session: only what it chose. */
+/** The fields a request carries for this session: only what it chose. Inside an ODIN session no company is sent: the session's own
+ *  company is the one the server uses (REQ-DEVICE-GRANTS FR-15, FR-16), and a different one would only have its events refused. */
 export function scopeOf(id, opts = {}) {
   const c = read(id, opts);
-  return Object.fromEntries(Object.entries({ company: c.company, project: c.project, focus: c.focus, odin_session: c.odin_session }).filter(([, v]) => v));
+  return Object.fromEntries(Object.entries({ company: c.odin_session ? null : c.company, project: c.project, focus: c.focus, odin_session: c.odin_session }).filter(([, v]) => v));
 }
+
+/** The header that names the conversation's ODIN session to the server, or none when the id is not one (REQ-DEVICE-GRANTS FR-15). */
+export const sessionHeader = (id) => (SESSION_ID.test(id ?? "") ? { "Odin-Session": id } : {});
 
 /** Remove the session files not touched for `days`; how many went. */
 export function prune({ env = process.env, now = Date.now(), days = Number(env.VILIHA_SESSION_KEEP_DAYS) || 7 } = {}) {

@@ -25,7 +25,7 @@ import { pathToFileURL } from "node:url";
 import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
-import { prune, record, scopeOf } from "./session.mjs";
+import { prune, record, scopeOf, sessionHeader } from "./session.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -98,11 +98,11 @@ export function eventsBody(event, company = null) {
 }
 
 /** Send one event; resolves to the HTTP status, or 0 when the server could not be reached in time. Never throws. */
-export async function send(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null } = {}) {
+export async function send(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null } = {}) {
   if (!event || !auth) return 0;
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
     return res.status;
   } catch {
     return 0;
@@ -110,11 +110,11 @@ export async function send(event, { api = process.env.VILIHA_API ?? "https://api
 }
 
 /** Send one event and read ODIN's answer: { status, body }, status 0 when the server could not be reached. Never throws. */
-export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null } = {}) {
+export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null } = {}) {
   if (!event || !auth) return { status: 0, body: {} };
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -137,7 +137,7 @@ export async function fetchContext({ api = process.env.VILIHA_API ?? "https://ap
   try {
     // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
     const where = ["company", "project", "focus", "odin_session", "remote", "session", "machine", "folders"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
-    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader() }, signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(scope.odin_session) }, signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
     const line = (await res.json().catch(() => null))?.line;
     return typeof line === "string" && line ? line : null;
@@ -210,6 +210,8 @@ export function askOut(hook, body, reply = null) {
   if (ask?.question && ask?.id) parts.push(`ODIN asks the person, before you go on: ${ask.question} Ask them in one short line, then call odin_route_answer with id ${ask.id} and the project they choose (or personal if it is not company work).`);
   // Another company's work was kept out (security fix 2026-11-21): the agent asks the person whose work it is.
   if (typeof body?.foreign?.say === "string" && body.foreign.say) parts.push(body.foreign.say);
+  // Why the events were not filed, in the server's words (ODIN-686: no ODIN session, or another company than the session's).
+  if (typeof body?.say === "string" && body.say) parts.push(body.say);
   // What colleagues noted or handed over since this person's last turn (ODIN-137).
   if (typeof body?.updates === "string" && body.updates) parts.push(body.updates);
   if (!parts.length) return null;
@@ -318,7 +320,7 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, direct: () => sendRead(event, { company: scope.company }) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
+  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
   const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
   if (out) process.stdout.write(JSON.stringify(out));
 }

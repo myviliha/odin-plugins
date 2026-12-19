@@ -21,7 +21,7 @@ import { testChange } from "./loosened.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record } from "./latch.mjs";
 import { relayed } from "./relay.mjs";
-import { scopeOf } from "./session.mjs";
+import { scopeOf, sessionHeader } from "./session.mjs";
 import { token } from "./stream.mjs";
 import { conversationHeader } from "./conversation.mjs";
 
@@ -174,11 +174,11 @@ export function pluginVersion() {
 }
 
 /** POST to the server: `{ status, body }`, status 0 when it could not be reached in time. Never throws. */
-export async function post(path, body, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 3000 } = {}) {
+export async function post(path, body, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 3000, session = null } = {}) {
   try {
     // The conversation's id, as the MCP calls and the context call send it: the server keeps "which folder is this conversation in" under it
-    // (folder links), so a session start without it never tells ODIN where the conversation is.
-    const res = await fetchImpl(`${api.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader() }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
+    // (folder links), so a session start without it never tells ODIN where the conversation is. The ODIN session beside it (ODIN-686).
+    const res = await fetchImpl(`${api.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -242,7 +242,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     const own = scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }) });
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }) }, own.odin_session);
     if (r.status !== 200) {
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
@@ -260,7 +260,7 @@ export async function answer(input, { env = process.env, place = where, send = p
   const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
   const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
   const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) });
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {
@@ -275,10 +275,17 @@ export async function answer(input, { env = process.env, place = where, send = p
     const after = record(before, r.body.company ?? null, r.body.agents_stopped, refusal);
     if (after !== before) latch.write(after);
   }
+  // The server's notice about the call (ODIN-686: "NO SESSION: ..." when the conversation has none), told to the person and the agent
+  // in the server's own words.
+  const notice = typeof r.body.notice === "string" && r.body.notice ? r.body.notice : null;
+  const told = notice ? { systemMessage: notice } : {};
   // An allow with a reason goes ahead and tells the agent (a colleague on the same file, ODIN-469; a steer); it grants nothing, so
   // Claude Code's own permissions still apply.
-  if (r.body.decision === "allow") return typeof r.body.reason === "string" && r.body.reason ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: r.body.reason } } : null;
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
+  if (r.body.decision === "allow") {
+    const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
+    return say ? { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: say } } : null;
+  }
+  return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
 }
 
 /** Installed but not signed in (a GitHub marketplace install skips the installer's token step): say so once, at the session's start,
@@ -307,7 +314,8 @@ async function main() {
   }
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
-  const out = await answer(input, { send: (path, body) => relayed(path, body, { conversation, direct: () => post(path, body, { auth }) }) });
+  // The ODIN session goes on every call, through the relay or directly (ODIN-686).
+  const out = await answer(input, { send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
