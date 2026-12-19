@@ -7,6 +7,6 @@ First check odin_state. If ODIN is paused or off for me, say so in one line and 
 
 Otherwise run the scanner for the current project from the folder that holds its repositories:
 
-`node ${CLAUDE_PLUGIN_ROOT}/scan/map.mjs --project <project id> --json $ARGUMENTS`
+`node ${CLAUDE_PLUGIN_ROOT}/scan/map.mjs --project <project id> --session <session id> --json $ARGUMENTS`
 
-Use the project from odin_focus when I gave none. Add `--dry-run` first when I ask what would be sent. The scanner sends structure only (file paths, sizes, hashes, imports, endpoints, screens, and masked health findings), never source text or secret values. Report in a few short lines what was sent (items, links, findings, removed) and the server's report from the output. If it printed an error, say what it was and what to do.
+Use the project from odin_focus when I gave none, and this conversation's ODIN session id (S-XXXXXX, in the ODIN context line); with no session, leave `--session` out. Add `--dry-run` first when I ask what would be sent. The scanner sends structure only (file paths, sizes, hashes, imports, endpoints, screens, and masked health findings), never source text or secret values. Report in a few short lines what was sent (items, links, findings, removed) and the server's report from the output. If it printed an error, say what it was and what to do.

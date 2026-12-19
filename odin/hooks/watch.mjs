@@ -11,6 +11,7 @@ import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { placeOf } from "./gate.mjs";
+import { scopeOf } from "./session.mjs";
 import { remoteOf, send } from "./stream.mjs";
 
 const WATCHED = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -99,7 +100,9 @@ async function main() {
   }
   if (input.hook_event_name !== "PostToolUse") return;
   const dir = placeOf(input);
-  await send(toMiss(input, damage(input, { dir }), process.env.VILIHA_PROJECT || null, remoteOf(dir)));
+  // Filed where the conversation works: its ODIN session (ODIN-686), else the company it chose.
+  const own = scopeOf(input.session_id);
+  await send(toMiss(input, damage(input, { dir }), process.env.VILIHA_PROJECT || null, remoteOf(dir)), { company: own.company ?? null, session: own.odin_session ?? null });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
