@@ -13,6 +13,11 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
   sent outside the project); a refusal names what to read, which the agent reads with `odin_read`. At a session's start it loads the
   project's context. The project is found from the repository's remote; it sends the command or the file path, never a file's
   content. If ODIN cannot be reached, the call goes ahead and you are told it was not checked.
+- **Sessions:** the sign-in on this machine is you, not a company. Each conversation works in one ODIN session (`S-XXXXXX`), limited
+  to a company and the projects you choose; the plugin keeps the session the tools gave the conversation and sends it as the
+  `Odin-Session` header on every gate, events and context call. Without a session the gate checks only what is harmful anywhere and
+  records nothing, and ODIN says so. A session never switches company or project: open a new chat in that project's folder, or end
+  the session (`odin_end_session`) and start another.
 - **Personal stays personal:** only work in a repository of one of your projects (or the project `VILIHA_PROJECT` names) is
   recorded; anything else on this machine is not. `VILIHA_RECORD=off` pauses recording.
 - **The watch:** after each action it checks whether a file was emptied or a tracked file lost nearly all its lines, and reports

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
  * /odin:map: scan the code under a folder and send its structure (never source text) to ODIN's Company Map.
- *   node map.mjs --project <id> [--root <dir>] [--request <text>] [--depth n] [--dry-run] [--json]
+ *   node map.mjs --project <id> [--session <S-XXXXXX>] [--root <dir>] [--request <text>] [--depth n] [--dry-run] [--json]
+ *   --session names the conversation's ODIN session (the `Odin-Session` header): a device or personal sign-in reaches a project only
+ *   through one (REQ-DEVICE-GRANTS FR-15, ODIN-686).
  *   VILIHA_API / VILIHA_TOKEN as the hooks. VILIHA_RECORD=off or VILIHA_MAP=off: nothing is sent.
  * The last sent ids and hashes are kept outside the repository, in ~/.config/viliha/map (VILIHA_MAP_DIR), one file per scanned folder,
  * so removed files are reported and only what changed is sent again. Nothing of ODIN's is written into the scanned folder.
@@ -12,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { sessionHeader } from "../hooks/session.mjs";
 import { token } from "../hooks/stream.mjs";
 import { hashes, scanRoot, summary, toDeltas } from "./build.mjs";
 
@@ -21,7 +24,7 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === "--json") o.json = true;
     else if (a === "--dry-run") o.dry = true;
-    else if (["--project", "--root", "--request", "--depth"].includes(a)) o[a.slice(2)] = argv[++i];
+    else if (["--project", "--session", "--root", "--request", "--depth"].includes(a)) o[a.slice(2)] = argv[++i];
     else throw new Error(`unknown argument ${a}`);
   }
   o.depth = Number(o.depth) || 3;
@@ -83,7 +86,7 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
   for (const d of deltas) {
     let res;
     try {
-      res = await fetchImpl(`${api}/v1/projects/${encodeURIComponent(project)}/map/delta`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}` }, body: JSON.stringify(d), signal: AbortSignal.timeout(60000) });
+      res = await fetchImpl(`${api}/v1/projects/${encodeURIComponent(project)}/map/delta`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...sessionHeader(opts.session) }, body: JSON.stringify(d), signal: AbortSignal.timeout(60000) });
     } catch {
       return { ...out, error: "the ODIN server could not be reached" };
     }

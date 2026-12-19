@@ -1,5 +1,19 @@
 # ODIN plugin changelog
 
+## 0.7.27 (2026-12-19)
+
+- The sign-in on your machine is you, and each conversation works in one ODIN session (ODIN-686, REQ-DEVICE-GRANTS FR-15, FR-16).
+  The plugin sends the session the tools gave the conversation (start, resume or fork) as the `Odin-Session` header on every gate,
+  events and context call, through the relay or directly, and on `/odin:map`'s upload (`--session`); `Odin-Conversation` is sent as
+  before, now on the events too. Inside a session no company choice is sent: the session's company is the one ODIN uses. Without a
+  session, what ODIN answers (the gate's "NO SESSION" notice, events not filed) is shown to you and the agent in ODIN's words.
+- `/odin:project`, `/odin:personal` and `/odin:space` work within the session's projects; for anywhere else they say what to do,
+  never switch: best, open a new chat in that project's folder and start or resume a session there; or end this session first
+  (`odin_end_session`) and start another.
+- `/odin:login`: click Approve this device and leave Advanced closed; the console may ask for your second factor first.
+- The relay has a new address, so a relay of an earlier version still running after the update is not used: it would not pass the
+  session on. With a server older than ODIN-686 nothing changes: it ignores the header.
+
 ## 0.7.26 (2026-12-17)
 
 - The Plugin has a new licence. It is no longer MIT: it may be used only with the ODIN service, under an account in good standing,
