@@ -149,6 +149,28 @@ export function checkPlugin(dir) {
         }
       }
   }
+  // The workspace copy's link to a registered MCP app (tested 18 Dec 2026: the id with a "plugin_" prefix is refused at upload).
+  const apps = m?.extensions?.["com.openai"]?.apps;
+  if (apps !== undefined) {
+    if (apps !== "./.app.json") errors.push("app_manifest_path_unsupported: apps must be ./.app.json");
+    else if (!existsSync(join(dir, ".app.json"))) errors.push("app_manifest_missing: .app.json");
+    else {
+      let a = null;
+      try {
+        a = JSON.parse(readFileSync(join(dir, ".app.json"), "utf8"));
+      } catch {
+        errors.push("app_manifest_json_malformed: .app.json");
+      }
+      const list = a && a.apps && typeof a.apps === "object" ? Object.entries(a.apps) : null;
+      if (a && (!list || list.length === 0)) errors.push("app_manifest_apps_missing: .app.json has no apps");
+      for (const [alias, v] of list ?? []) {
+        const id = v?.id;
+        if (typeof id !== "string" || !id) errors.push(`app_id_missing: ${alias}`);
+        else if (id.startsWith("plugin_")) errors.push(`app_id_has_plugin_prefix: ${alias} (use ${id.replace(/^plugin_/, "")})`);
+        else if (!/^(asdk_app_|connector_|templated_apps_)[A-Za-z0-9_]+$/.test(id)) errors.push(`app_id_format: ${alias} ${id}`);
+      }
+    }
+  }
   const skills = existsSync(join(dir, "skills")) ? readdirSync(join(dir, "skills"), { withFileTypes: true }) : [];
   const dirs = skills.filter((d) => d.isDirectory());
   if (dirs.length === 0 && !mcp) errors.push("plugin_runtime_surface_missing: needs a valid skill or an MCP server");
