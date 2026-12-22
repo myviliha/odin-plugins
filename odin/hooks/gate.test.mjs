@@ -13,7 +13,7 @@ const input = (over = {}) => ({ hook_event_name: "PreToolUse", session_id: "gate
 const ask = (input_, reply, extra = {}) => {
   const calls = [];
   const send = async (path, body) => { calls.push({ path, body }); return reply; };
-  return answer(input_, { env: {}, place, send, latch: extra.latch ?? memoryLatch(), files: () => [], staged: () => [] }).then((out) => ({ out, calls }));
+  return answer(input_, { env: {}, place, send, latch: extra.latch ?? memoryLatch(), files: () => [], staged: () => [], cache: extra.cache ?? { seen: () => false, keep() {} } }).then((out) => ({ out, calls }));
 };
 
 test("a deny from the server reaches Claude Code as a deny with the server's reason", async () => {

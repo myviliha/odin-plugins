@@ -20,6 +20,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { testChange } from "./loosened.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record } from "./latch.mjs";
+import { sessionCache } from "./allowed.mjs";
 import { relayed } from "./relay.mjs";
 import { scopeOf, sessionHeader } from "./session.mjs";
 import { token } from "./stream.mjs";
@@ -235,7 +236,7 @@ export function folderName(dir, at = {}) {
 }
 
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, cache = sessionCache(input.session_id) } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
@@ -260,6 +261,10 @@ export async function answer(input, { env = process.env, place = where, send = p
   const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
   const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
   const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
+  // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
+  // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
+  const cacheable = !pushes && !commits;
+  if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, input.tool_input ?? {})) return null;
   const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
@@ -283,6 +288,7 @@ export async function answer(input, { env = process.env, place = where, send = p
   // Claude Code's own permissions still apply.
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(input.tool_name, input.tool_input ?? {});
     return say ? { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: say } } : null;
   }
   return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
