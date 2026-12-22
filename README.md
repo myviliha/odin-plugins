@@ -8,6 +8,15 @@ ODIN gives your AI agents your company's projects, rules and decisions, checks e
 records the work for your team. Every agent connects to the same hosted service, `https://api.viliha.com/mcp`, and signs in with
 your ODIN account.
 
+## With and without ODIN
+
+| | Without ODIN | With ODIN |
+|---|---|---|
+| The company's rules and decisions | Pasted into each agent's prompt files, one machine at a time | Read from the company record in every session, in every agent |
+| A harmful action (deleting a branch, leaking a key) | Runs, and is found later | Checked before it runs; stopped or asked about |
+| What the agent did | In one person's terminal history | Recorded for the team, with who, where and why |
+| Switching agents (Claude Code, Codex, Gemini) | Start again | The same session resumes in any of them |
+
 ## Claude Code
 
 ```
@@ -75,5 +84,6 @@ ODIN is made by RESOLVE LABS PTE. LTD., Singapore. [viliha.com](https://viliha.c
 
 `manifest.json` holds what every agent package says about ODIN (name, version, author, links, the MCP address). `node tools/packages.mjs check`
 fails when a package says something else and `write` repairs it; each package keeps its host's own fields, and the ChatGPT package keeps the
-version it was submitted at. Run `node --test tools/` for its tests. `skills/odin/SKILL.md` is ODIN's skill for coding agents that have no
+version it was submitted at. Run `node --test tools/` for its tests, and `node --test test/ odin/` for the plugin's own (the gate, relay,
+session, watch, scanner, release and supply-chain checks; `node tools/checksums.mjs write` after changing a file under `odin/`). `skills/odin/SKILL.md` is ODIN's skill for coding agents that have no
 hooks (installed like vercel/ai's, `npx skills add myviliha/odin-plugins`; not yet tried with ODIN's): it tells the agent to ask ODIN first, check before it acts, answer first, and keep secrets out of the chat.

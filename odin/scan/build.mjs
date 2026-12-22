@@ -3,7 +3,7 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
-import { callsOf, endpointsOf, matchCall, screenOf } from "./routes.mjs";
+import { callsOf, endpointsOf, matchCall, screenOf, screensInCode } from "./routes.mjs";
 
 export const CHUNK = 5000;
 /** ODIN's gateway takes 1 MiB a request (ODIN_GATEWAY_MAX_BODY); this stays under it. */
@@ -36,11 +36,10 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
     if (kind === "code") for (const t of importsOf(p, f.text, fileSet, goMod)) if (facts.has(t)) links.push({ to: idOf(t), kind: "imports" });
     items.set(idOf(p), { id: idOf(p), kind, title: p, path: p, size: f.size, hash: f.hash, modified_at: f.mtime, part: partOf(p), links, findings: findingsFor(p, f.text, { kind, test }) });
     if (kind !== "code" || test) continue;
-    const screen = screenOf(p);
-    if (screen) {
+    for (const screen of new Set([screenOf(p), ...screensInCode(p, f.text)].filter(Boolean))) {
       const sid = `code:${name}/screen:${screen}`;
       if (!items.has(sid)) items.set(sid, { id: sid, kind: "screen", title: screen, path: p, size: 0, hash: sha256(`screen ${screen} ${p}`), part: partOf(p), links: [], findings: [] });
-      links.push({ to: sid, kind: "contains" });
+      if (!links.some((l) => l.to === sid)) links.push({ to: sid, kind: "contains" });
     }
     for (const e of endpointsOf(p, f.text)) {
       const eid = `code:${name}/route:${e.method} ${e.path}`;

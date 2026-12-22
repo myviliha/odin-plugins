@@ -20,22 +20,36 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { testChange } from "./loosened.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record } from "./latch.mjs";
+import { sessionCache } from "./allowed.mjs";
 import { relayed } from "./relay.mjs";
 import { scopeOf, sessionHeader } from "./session.mjs";
 import { token } from "./stream.mjs";
 import { conversationHeader } from "./conversation.mjs";
 
 /** The tool input the gate needs: what runs and where, without content (an edit's text, a file's body). */
-export function slim(input = {}) {
+export function slim(input = {}, tool = "") {
   const keep = ["command", "file_path", "notebook_path", "path", "url"];
-  return Object.fromEntries(Object.entries(input).filter(([k, v]) => keep.includes(k) && typeof v === "string"));
+  const out = Object.fromEntries(Object.entries(input).filter(([k, v]) => keep.includes(k) && typeof v === "string"));
+  // ODIN-930: a sub-agent's task (its description and the start of its prompt, the lead's own words, never a file) so ODIN can brief it.
+  if (SPAWNS.has(tool)) {
+    if (typeof input.description === "string") out.description = input.description.slice(0, 200);
+    if (typeof input.prompt === "string") out.prompt = input.prompt.slice(0, PROMPT_SENT);
+  }
+  return out;
 }
+
+/** The tools that start a sub-agent (ODIN-930), and how much of its prompt is sent. */
+export const SPAWNS = new Set(["Agent", "Task"]);
+export const PROMPT_SENT = 2000;
 
 /** A test edit that loosens its assertions (ODIN-538), judged here because the code stays on this machine: only the kinds go to the
  *  server (`{ test_change: "swapped-for-weaker" }`), which holds the edit under its `loosened-test` rule level. */
-export function changed(input, read) {
+export function changed(input, read, exists = existsSync) {
   const kinds = input.hook_event_name === "PreToolUse" ? testChange(input.tool_name, input.tool_input ?? {}, read) : null;
-  return kinds ? { test_change: kinds } : {};
+  // ODIN-517: the first file written into a folder that does not exist yet, so the gate can ask before a new service is scaffolded.
+  const file = input.tool_name === "Write" ? input.tool_input?.file_path : null;
+  const fresh = typeof file === "string" && file && !exists(dirname(file));
+  return { ...(kinds ? { test_change: kinds } : {}), ...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {
@@ -235,14 +249,14 @@ export function folderName(dir, at = {}) {
 }
 
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, cache = NO_CACHE } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
     const own = scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }) }, own.odin_session);
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env) }, own.odin_session);
     if (r.status !== 200) {
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
@@ -260,7 +274,16 @@ export async function answer(input, { env = process.env, place = where, send = p
   const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
   const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
   const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
+  // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
+  // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
+  // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
+  // The key carries the scope, so an allow in one company, project or ODIN session is never reused in another.
+  const flagged = changed(input);
+  const cacheable = !pushes && !commits && !SPAWNS.has(input.tool_name) && Object.keys(flagged).length === 0;
+  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null]);
+  const cached = { ...(input.tool_input ?? {}), "odin-scope": scope };
+  if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, cached)) return null;
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...flagged }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {
@@ -281,11 +304,28 @@ export async function answer(input, { env = process.env, place = where, send = p
   const told = notice ? { systemMessage: notice } : {};
   // An allow with a reason goes ahead and tells the agent (a colleague on the same file, ODIN-469; a steer); it grants nothing, so
   // Claude Code's own permissions still apply.
+  // ODIN-930: a sub-agent starts with ODIN's brief (the session, the working state, the rules for its task, how workers work) added
+  // to its prompt, so it knows what its lead knows without the lead having to write it all.
+  if (r.body.decision === "allow" && typeof r.body.brief === "string" && r.body.brief) {
+    const briefed = withBrief(input.tool_input, r.body.brief);
+    if (briefed) return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "ODIN added its context for the sub-agent (ODIN-930).", updatedInput: briefed } };
+  }
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(input.tool_name, cached);
     return say ? { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: say } } : null;
   }
   return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
+}
+
+/** No reuse: what `answer` uses unless the hook's own run passes the session cache (ODIN-518), so every other caller asks each time. */
+export const NO_CACHE = Object.freeze({ seen: () => false, keep() {} });
+
+/** The sub-agent's input with ODIN's brief added after the lead's own prompt (ODIN-930); null when there is no prompt to add it to, or it
+ *  is there already (a retried call). */
+export function withBrief(toolInput, brief) {
+  if (!toolInput || typeof toolInput.prompt !== "string" || toolInput.prompt.includes("ODIN brief for this sub-agent")) return null;
+  return { ...toolInput, prompt: `${toolInput.prompt}\n\n---\n${brief}` };
 }
 
 /** Installed but not signed in (a GitHub marketplace install skips the installer's token step): say so once, at the session's start,
@@ -315,10 +355,21 @@ async function main() {
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
   // The ODIN session goes on every call, through the relay or directly (ODIN-686).
-  const out = await answer(input, { send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
+  const out = await answer(input, { cache: sessionCache(input.session_id), send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().finally(() => process.exit(0));
+}
+
+/** ODIN-933: the machine's timezone (an IANA name), so a person with none yet gets theirs; ODIN never replaces one they chose. */
+export function machineTimezone(env = process.env) {
+  const named = String(env.TZ ?? "").trim().replace(/^:/, "");
+  if (/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+)*$/.test(named) && named.length <= 64) return named;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
 }
