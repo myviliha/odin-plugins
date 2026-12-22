@@ -152,3 +152,25 @@ test("ODIN-933: the session start sends the machine's timezone, never a path", a
   assert.equal(machineTimezone({ TZ: ":Asia/Bangkok" }), "Asia/Bangkok");
   assert.notEqual(machineTimezone({ TZ: "../../etc/passwd" }), "../../etc/passwd");
 });
+
+test("a plain allow is reused for the same target, but never for an edit that loosens a test or in another scope (ODIN-518, ODIN-538)", async () => {
+  const kept = new Set();
+  const cache = { seen: (t, i) => kept.has(`${t}:${JSON.stringify(i)}`), keep: (t, i) => kept.add(`${t}:${JSON.stringify(i)}`) };
+  const allow = { status: 200, body: { decision: "allow" } };
+  const ls = await ask(input(), allow, { cache });
+  assert.equal(ls.calls.length, 1);
+  const again = await ask(input(), allow, { cache });
+  assert.equal(again.calls.length, 0, "the same command in the same scope is not asked again");
+  const edit = (new_string) => input({ tool_name: "Edit", tool_input: { file_path: "/work/app/src/cart.test.ts", old_string: "expect(a).toBe(1);", new_string } });
+  // A loosening edit is flagged on the machine, so it always goes to the server, whatever was allowed before.
+  for (let i = 0; i < 2; i++) {
+    const loose = await ask(edit("expect(a).toBeTruthy();"), allow, { cache });
+    assert.equal(loose.calls.length, 1, "a loosened test is judged each time");
+    assert.equal(loose.calls[0].body.tool_input.test_change, "swapped-for-weaker");
+  }
+  const scoped = await ask(input(), allow, { cache, latch: memoryLatch() });
+  assert.equal(scoped.calls.length, 0);
+  const elsewhere = await answer(input(), { env: { VILIHA_PROJECT: "other" }, place, send: async () => allow, latch: memoryLatch(), files: () => [], staged: () => [], cache });
+  assert.equal(elsewhere, null);
+  assert.ok([...kept].some((k) => k.includes('other')), "an allow in another project is kept under that project, not reused from this one");
+});

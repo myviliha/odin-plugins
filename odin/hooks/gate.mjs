@@ -249,7 +249,7 @@ export function folderName(dir, at = {}) {
 }
 
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, cache = sessionCache(input.session_id) } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, cache = NO_CACHE } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
@@ -276,9 +276,14 @@ export async function answer(input, { env = process.env, place = where, send = p
   const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
   // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
   // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
-  const cacheable = !pushes && !commits && !SPAWNS.has(input.tool_name);
-  if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, input.tool_input ?? {})) return null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...changed(input) }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
+  // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
+  // The key carries the scope, so an allow in one company, project or ODIN session is never reused in another.
+  const flagged = changed(input);
+  const cacheable = !pushes && !commits && !SPAWNS.has(input.tool_name) && Object.keys(flagged).length === 0;
+  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null]);
+  const cached = { ...(input.tool_input ?? {}), "odin-scope": scope };
+  if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, cached)) return null;
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...flagged }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {
@@ -307,11 +312,14 @@ export async function answer(input, { env = process.env, place = where, send = p
   }
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
-    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(input.tool_name, input.tool_input ?? {});
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(input.tool_name, cached);
     return say ? { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: say } } : null;
   }
   return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
 }
+
+/** No reuse: what `answer` uses unless the hook's own run passes the session cache (ODIN-518), so every other caller asks each time. */
+export const NO_CACHE = Object.freeze({ seen: () => false, keep() {} });
 
 /** The sub-agent's input with ODIN's brief added after the lead's own prompt (ODIN-930); null when there is no prompt to add it to, or it
  *  is there already (a retried call). */
@@ -347,7 +355,7 @@ async function main() {
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
   // The ODIN session goes on every call, through the relay or directly (ODIN-686).
-  const out = await answer(input, { send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
+  const out = await answer(input, { cache: sessionCache(input.session_id), send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
   if (out) process.stdout.write(JSON.stringify(out));
 }
 

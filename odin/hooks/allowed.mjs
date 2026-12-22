@@ -18,7 +18,7 @@ const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 /** What makes two calls the same for the cache: an edit's tool and file, or any other tool's name and whole input. */
 export function keyOf(tool, input = {}) {
-  const what = EDITS.has(tool) ? { file: input.file_path ?? input.notebook_path ?? "" } : input;
+  const what = EDITS.has(tool) ? { file: input.file_path ?? input.notebook_path ?? "", scope: input["odin-scope"] ?? null } : input;
   return createHash("sha256").update(`${tool}\n${JSON.stringify(what)}`).digest("hex");
 }
 

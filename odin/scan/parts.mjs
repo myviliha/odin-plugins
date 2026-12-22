@@ -97,10 +97,10 @@ export function repositoryOf(repo, run = execFileSync) {
 /** host/path from a remote URL, as the server keys repositories (https, ssh:// or scp-like). */
 export function remoteKey(url) {
   let host, path;
-  const m = /^(?:https?|ssh):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/.exec(url);
+  const m = String(url).match(/^(?:https?|ssh):\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+)$/);
   if (m) [, host, path] = m;
   else {
-    const s = /^(?:[^@]+@)?([^:]+):(.+)$/.exec(url);
+    const s = String(url).match(/^(?:[^@]+@)?([^:]+):(.+)$/);
     if (!s) return null;
     [, host, path] = s;
   }
