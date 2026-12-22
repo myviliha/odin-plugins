@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.28 (2026-12-22)
+
+- The prompt hook no longer fails with "hook failed, ended without an exit code" (ODIN-905). It keeps its own budget of 3.5 seconds,
+  under Claude Code's limit: when ODIN is slow to answer (a busy machine, a deploy), the prompt still gets its time and the line that
+  ODIN could not be reached, and the hook exits cleanly. The sign-in token is read from the Keychain once per hook, and the prompt hook
+  is given 10 seconds.
+
 ## 0.7.27 (2026-12-19)
 
 - The sign-in on your machine is you, and each conversation works in one ODIN session (ODIN-686, REQ-DEVICE-GRANTS FR-15, FR-16).
