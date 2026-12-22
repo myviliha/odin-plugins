@@ -135,3 +135,13 @@ test("folderName gives a folder's own name, and nothing for the home, a temporar
   assert.equal(folderName("/tmp/x", { tmp: "/tmp/x" }), null);
   assert.equal(folderName("/", {}), null);
 });
+
+// ODIN-930: a sub-agent starts with ODIN's brief added to its prompt; every other allow is unchanged.
+test("a sub-agent's prompt gets ODIN's brief, once", async () => {
+  const { withBrief } = await import("./gate.mjs");
+  const out = withBrief({ prompt: "Build ODIN-34", description: "rate cards" }, "ODIN brief for this sub-agent (ODIN-930). You work for Sam.");
+  assert.match(out.prompt, /^Build ODIN-34\n\n---\nODIN brief for this sub-agent/);
+  assert.equal(out.description, "rate cards");
+  assert.equal(withBrief(out, "ODIN brief for this sub-agent again"), null, "never added twice");
+  assert.equal(withBrief({ command: "ls" }, "x"), null, "no prompt, nothing to add to");
+});
