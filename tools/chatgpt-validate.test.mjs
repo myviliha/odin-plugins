@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkEntries, checkPlugin } from "./chatgpt-validate.mjs";
-import { portable, portableMcp } from "./chatgpt-package.mjs";
+import { portable, portableMcp, withApp, appFile, appId } from "./chatgpt-package.mjs";
 import { readFileSync } from "node:fs";
 import { root } from "./packages.mjs";
 
@@ -32,6 +32,23 @@ test("each broken rule is named by OpenAI's own code", () => {
   assert.ok(codes((m) => (m.extensions["com.openai"].interface.category = "Misc")).includes("plugin_category_unknown"));
   assert.ok(codes((m) => (m.extensions["com.openai"].interface.logo = "assets/odin-icon.png")).includes("branding_asset_path_missing_root_prefix"));
   assert.ok(codes((m, mcp) => delete mcp.mcpServers.odin.extensions["com.openai"].auth.tokenUrl).includes("mcp_auth_incomplete"));
+});
+
+test("the workspace copy links the registered app by its id without the plugin_ prefix", () => {
+  const ID = "plugin_asdk_app_6b224edde058819190adb1cf6efee32f";
+  assert.equal(appId(ID), "asdk_app_6b224edde058819190adb1cf6efee32f");
+  assert.equal(appId("asdk_app_x1"), "asdk_app_x1");
+  const linked = (file) => {
+    const dir = stage((m) => Object.assign(m, withApp(m)));
+    if (file) writeFileSync(join(dir, ".app.json"), JSON.stringify(file));
+    return checkPlugin(dir).map((e) => e.split(":")[0]);
+  };
+  assert.deepEqual(linked(appFile(ID)), []);
+  assert.ok(linked({ apps: { odin: { id: ID } } }).includes("app_id_has_plugin_prefix"));
+  assert.ok(linked(null).includes("app_manifest_missing"));
+  assert.ok(linked({ apps: {} }).includes("app_manifest_apps_missing"));
+  // the marketplace package carries no link
+  assert.equal(portable(JSON.parse(readFileSync(join(root, "openai/.codex-plugin/plugin.json"), "utf8"))).extensions["com.openai"].apps, undefined);
 });
 
 test("archive entries are checked for root, duplicates and unsafe paths", () => {
