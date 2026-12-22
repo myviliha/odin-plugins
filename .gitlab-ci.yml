@@ -1,0 +1,14 @@
+# ODIN-190: the plugin's release discipline in CI. Every merge request and every push to develop and main runs the plugin's tests and
+# its validation (all manifests on one version, matching the changelog's dated top entry; every file a manifest names exists; every
+# command and skill has its frontmatter).
+stages: [check]
+
+plugin:
+  stage: check
+  image: node:22-alpine
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+  script:
+    - node tools/validate-plugin.mjs
+    - node --test test/ odin/ tools/
