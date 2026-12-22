@@ -145,3 +145,10 @@ test("a sub-agent's prompt gets ODIN's brief, once", async () => {
   assert.equal(withBrief(out, "ODIN brief for this sub-agent again"), null, "never added twice");
   assert.equal(withBrief({ command: "ls" }, "x"), null, "no prompt, nothing to add to");
 });
+
+test("ODIN-933: the session start sends the machine's timezone, never a path", async () => {
+  const { machineTimezone } = await import("./gate.mjs");
+  assert.equal(machineTimezone({ TZ: "Europe/London" }), "Europe/London");
+  assert.equal(machineTimezone({ TZ: ":Asia/Bangkok" }), "Asia/Bangkok");
+  assert.notEqual(machineTimezone({ TZ: "../../etc/passwd" }), "../../etc/passwd");
+});

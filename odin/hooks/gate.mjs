@@ -256,7 +256,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     const own = scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }) }, own.odin_session);
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env) }, own.odin_session);
     if (r.status !== 200) {
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
@@ -353,4 +353,15 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().finally(() => process.exit(0));
+}
+
+/** ODIN-933: the machine's timezone (an IANA name), so a person with none yet gets theirs; ODIN never replaces one they chose. */
+export function machineTimezone(env = process.env) {
+  const named = String(env.TZ ?? "").trim().replace(/^:/, "");
+  if (/^[A-Za-z_]+(\/[A-Za-z0-9_+\-]+)*$/.test(named) && named.length <= 64) return named;
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
 }
