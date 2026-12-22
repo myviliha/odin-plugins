@@ -9,7 +9,7 @@ import { basename, extname, join, resolve } from "node:path";
 
 export const MAX_BYTES = 1_000_000;
 
-const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs"]);
+const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
 const CONFIG = new Set([".json", ".yaml", ".yml", ".toml", ".env", ".ini", ".cfg"]);
 const DOC = new Set([".md", ".mdx", ".rst", ".txt"]);
 const LOCKS = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "poetry.lock", "composer.lock", "Gemfile.lock", "go.sum", "bun.lockb"]);
