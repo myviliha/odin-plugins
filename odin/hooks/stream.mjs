@@ -275,6 +275,32 @@ export function stateOut(hook, owed, again) {
   return { decision: "block", reason: "ODIN: this turn changed the work. Before finishing, call odin_update_working_state with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking. Then finish." };
 }
 
+/**
+ * The hook's own budget (ODIN-905): Claude Code kills a hook that runs past its limit (5 seconds, 10 for the prompt) and shows "hook
+ * failed, ended without an exit code". The steps can add to more than that on a busy machine or while ODIN deploys (git, the Keychain,
+ * the relay, then a direct send), so the hook stops itself first: at the prompt it answers with what it has (the time, and that ODIN
+ * could not be reached), and it always exits 0.
+ */
+export const BUDGET_MS = 3500;
+let written = false;
+let late = null;
+export function write(text, out = (t) => process.stdout.write(t)) {
+  if (written || !text) return false;
+  written = true;
+  out(text);
+  return true;
+}
+/** What the prompt hears if the budget runs out before ODIN answers. */
+export function lateOut(hook, sent) {
+  const out = askOut(hook, {}, { line: null, sent });
+  return out ? JSON.stringify(out) : null;
+}
+export function deadline(ms = BUDGET_MS, end = () => (write(late), process.exit(0))) {
+  const t = setTimeout(end, ms);
+  t.unref?.();
+  return t;
+}
+
 async function main() {
   let raw = "";
   for await (const chunk of process.stdin) raw += chunk;
@@ -297,9 +323,12 @@ async function main() {
       remind = null;
     }
   }
-  if (done || hold || remind) process.stdout.write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
+  if (done || hold || remind) write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
   const prompt = input.hook_event_name === "UserPromptSubmit";
   const now = clock();
+  if (prompt) late = lateOut(input.hook_event_name, now.text);
+  // The token is read once (the Keychain can take a second each time).
+  const auth = token();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
   record(input);
   if (input.hook_event_name === "SessionStart") prune();
@@ -310,8 +339,8 @@ async function main() {
   const scope = { ...scopeOf(input.session_id), session: input.session_id, remote, machine: folders ? machineId() : null, folders };
   if (process.env.VILIHA_RECORD === "off") {
     // Recording paused: the prompt still hears who and where it is.
-    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ offset: now.offset, scope }), sent: now.text }) : null;
-    if (out) process.stdout.write(JSON.stringify(out));
+    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ auth, offset: now.offset, scope }), sent: now.text }) : null;
+    if (out) write(JSON.stringify(out));
     return;
   }
   const event = toEvent(input, process.env.VILIHA_PROJECT || null, remote);
@@ -320,11 +349,12 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ offset: now.offset, scope }) : null]);
+  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
   const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
-  if (out) process.stdout.write(JSON.stringify(out));
+  if (out) write(JSON.stringify(out));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  deadline();
   main().finally(() => process.exit(0));
 }
