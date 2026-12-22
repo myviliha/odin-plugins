@@ -17,6 +17,8 @@ import { pathToFileURL } from "node:url";
 import { sessionHeader } from "../hooks/session.mjs";
 import { token } from "../hooks/stream.mjs";
 import { hashes, scanRoot, summary, toDeltas } from "./build.mjs";
+import { discoverRepos } from "./files.mjs";
+import { manifestsOf, repositoryOf } from "./parts.mjs";
 
 export function parseArgs(argv) {
   const o = { json: false, dry: false, depth: 3 };
@@ -95,6 +97,19 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
     out.reports.push(body);
   }
   writeCache(root, project, hashes(scan), env);
+  // ODIN-206: each repository's parts and workflow, from its manifests reduced on this machine (no source text).
+  out.parts = [];
+  for (const repo of (opts.repos ?? discoverRepos)(root, opts.depth)) {
+    const repository = (opts.repositoryOf ?? repositoryOf)(repo);
+    const manifests = repository ? (opts.manifestsOf ?? manifestsOf)(repo) : [];
+    if (!repository || !manifests.length) continue;
+    try {
+      const res = await fetchImpl(`${api}/v1/projects/${encodeURIComponent(project)}/parts`, { method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...sessionHeader(opts.session) }, body: JSON.stringify({ repository, manifests }), signal: AbortSignal.timeout(60000) });
+      out.parts.push(await res.json().catch(() => ({ status: res.status })));
+    } catch {
+      out.parts.push({ repository, error: "the ODIN server could not be reached" });
+    }
+  }
   return { ...out, sent: true };
 }
 

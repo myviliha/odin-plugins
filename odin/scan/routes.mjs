@@ -101,8 +101,38 @@ export function matchCall(call, endpoints) {
 
 const eq = (a, b) => a.length === b.length && a.every((s, i) => s === b[i] || s === ":" || b[i] === ":");
 
-/** The screen a Next.js page file is, or null. */
+const param = (s) => (/^\[\.\.\./.test(s) || /^\[\[\.\.\./.test(s) ? "*" : /^\[.*\]$/.test(s) ? `:${s.slice(1, -1).replace(/=.*$/, "")}` : s);
+const route = (segments) => `/${segments.filter((s) => s && !/^\(.*\)$/.test(s) && s !== "index").map(param).join("/")}`;
+
+/**
+ * The screen a page file is, or null (ODIN-185): Next.js (app/page, pages/), Remix flat routes (app/routes/users.$id.tsx), SvelteKit
+ * (src/routes/x/+page.svelte), Nuxt (pages/x.vue), Astro (src/pages/x.astro).
+ */
 export function screenOf(path) {
+  let m = path.match(/(?:^|\/)app\/routes\/([^/]+?)(?:\/route)?\.(?:[jt]sx?)$/);
+  if (m && !/^(page|layout|route|loading|error|template|not-found)$/.test(m[1])) {
+    if (/^_/.test(m[1]) && m[1] !== "_index") return null;
+    const segs = m[1].replace(/^_index$/, "").split(".").filter((s) => !s.startsWith("_") || s === "_index").map((s) => (s === "$" ? "*" : s.startsWith("$") ? `:${s.slice(1)}` : s.replace(/_$/, "")));
+    return route(segs.filter((s) => s !== "_index"));
+  }
+  m = path.match(/(?:^|\/)src\/routes\/(.*?)\/?\+page\.svelte$/);
+  if (m) return route(m[1].split("/"));
+  m = path.match(/(?:^|\/)pages\/(.+)\.vue$/);
+  if (m) return route(m[1].split("/"));
+  m = path.match(/(?:^|\/)src\/pages\/(.+)\.(?:astro|mdx?)$/);
+  if (m) return route(m[1].split("/"));
   const n = nextRoute(path);
   return n?.kind === "page" ? n.route : null;
+}
+
+/**
+ * Screens a router defines in code (ODIN-185): React Router (<Route path="/x" ...>, { path: "/x", element }), Vue Router and Angular
+ * ({ path: "x", component | loadComponent }). Only paths that sit beside a screen-naming key are taken.
+ */
+export function screensInCode(path, text) {
+  if (!/\.(m?[jt]sx?|vue)$/.test(path)) return [];
+  const out = new Set();
+  for (const m of String(text).matchAll(/<Route\b[^>]*\bpath=["'`]([^"'`]*)["'`]/g)) out.add(norm(m[1]));
+  for (const m of String(text).matchAll(/\{\s*path:\s*["'`]([^"'`]*)["'`]\s*,[^{}]{0,200}?\b(element|component|loadComponent|Component|lazy)\s*:/g)) out.add(norm(m[1]));
+  return [...out].filter((p) => !p.includes("*") || p === "/*").slice(0, 200);
 }

@@ -1,5 +1,20 @@
 # ODIN plugin changelog
 
+## 0.7.29 (2026-12-22)
+
+- The gate is faster (ODIN-518): a plain allow for the same edit target or command is reused for two minutes in the same session,
+  company, project and ODIN session, never for a push, a commit, a sub-agent, while agents are stopped, or for an edit the machine
+  flagged (a test that loosens its assertions, ODIN-538; the first file in a new folder, ODIN-517): those are judged every time.
+- A new service is caught at its first file or its scaffolding command (ODIN-517): the gate asks before `cargo new`, `pnpm create`
+  and the like, and before the first file written into a new folder under crates, apps, packages or services.
+- A sub-agent starts with ODIN's brief added to its prompt: the session, the working state, the rules for its task (ODIN-930).
+- `/odin:review` reviews a change with ODIN's staged method and the change's requirements, business case and architecture, and
+  checks for hard-coded values (ODIN-932).
+- The session start sends the machine's timezone, so a person with none set gets theirs (ODIN-933).
+- `/odin:map` sends each repository's parts and workflow from its manifests, reduced on the machine (ODIN-206), and finds screens
+  in Remix, SvelteKit, Nuxt, Astro and routers defined in code, reading .vue, .svelte and .astro files (ODIN-185).
+- Every ODIN manifest carries one version, checked by a test, the plugin is validated in CI, and the changelog is dated (ODIN-190).
+
 ## 0.7.28 (2026-12-22)
 
 - The prompt hook no longer fails with "hook failed, ended without an exit code" (ODIN-905). It keeps its own budget of 3.5 seconds,

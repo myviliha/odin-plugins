@@ -8,6 +8,15 @@ ODIN gives your AI agents your company's projects, rules and decisions, checks e
 records the work for your team. Every agent connects to the same hosted service, `https://api.viliha.com/mcp`, and signs in with
 your ODIN account.
 
+## With and without ODIN
+
+| | Without ODIN | With ODIN |
+|---|---|---|
+| The company's rules and decisions | Pasted into each agent's prompt files, one machine at a time | Read from the company record in every session, in every agent |
+| A harmful action (deleting a branch, leaking a key) | Runs, and is found later | Checked before it runs; stopped or asked about |
+| What the agent did | In one person's terminal history | Recorded for the team, with who, where and why |
+| Switching agents (Claude Code, Codex, Gemini) | Start again | The same session resumes in any of them |
+
 ## Claude Code
 
 ```
