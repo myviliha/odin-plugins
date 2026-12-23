@@ -89,6 +89,18 @@ test("with no relay the hook calls the server itself and starts a relay for next
   await r.close();
 });
 
+test("after a new sign-in the relay takes the new token; a token it cannot read is never forwarded with the old one (ODIN-985)", async () => {
+  let stored = "odink_t";
+  const r = await relay({}, { reread: () => stored });
+  const call = (auth) => viaRelay("/v1/gate", {}, { api: API, socket: r.socket, auth });
+  await call("odink_t");
+  stored = "odink_new";
+  await call("odink_new");
+  assert.equal(await call("odink_other"), null, "refused: the hook calls the server itself");
+  assert.deepEqual(r.calls.map((c) => c.auth), ["Bearer odink_t", "Bearer odink_new"]);
+  await r.close();
+});
+
 test("the relay leaves after its idle time", async () => {
   let idle = false;
   const r = await relay({}, { idleMs: 30, onIdle: () => (idle = true) });
@@ -102,6 +114,6 @@ test("the relay keeps no rule and writes nothing but its socket; the socket is t
   assert.ok(!/writeFile|appendFile|mkdir|createWriteStream|fs\/promises/.test(src));
   assert.ok(!/CARDS\.md|test:e2e|NOTHING_LEAVES|gate-policy/.test(src), "the rules are the server's");
   assert.match(src, /chmodSync\(socket, 0o600\)/);
-  assert.equal(socketPath("darwin", "sam", "/tmp/x"), "/tmp/x/viliha-relay-2-sam.sock", "a new address: a relay of 0.7.26 or before does not pass the ODIN session on");
-  assert.equal(socketPath("win32", "sam"), "\\\\.\\pipe\\viliha-relay-2-sam");
+  assert.equal(socketPath("darwin", "sam", "/tmp/x"), "/tmp/x/viliha-relay-3-sam.sock", "a new address: a relay of 0.7.30 or before keeps its first sign-in");
+  assert.equal(socketPath("win32", "sam"), "\\\\.\\pipe\\viliha-relay-3-sam");
 });

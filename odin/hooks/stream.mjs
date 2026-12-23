@@ -349,7 +349,7 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
+  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
   const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
   if (out) write(JSON.stringify(out));
 }
