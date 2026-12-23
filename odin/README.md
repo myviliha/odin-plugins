@@ -27,3 +27,17 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
 - **Token for the hooks:** a personal token (Settings, API tokens, Create personal token: read-only, acting as you) in
   `VILIHA_TOKEN`, or on macOS in the Keychain:
   `security add-generic-password -s viliha -a token -w "$(pbpaste)"`. Optional: `VILIHA_PROJECT` names the project.
+
+## Environment variables (ODIN-947)
+
+A repository's variables live in ODIN Vault, per environment (development, staging, uat, production and more). `/odin:env`, or
+`node scan/env.mjs` in a terminal:
+
+- `run --project <id> --repository <id> [--env development] -- <command...>`: starts the program with the variables in that one
+  process. Nothing is written to disk. When an agent runs it, or the output is not a terminal, each secret value in the output is
+  shown as `[ODIN:KEY]`.
+- `pull [--env development] [--file .env.local]`: writes the config values to a file git ignores, with mode 600. Secrets are only
+  comments in it.
+- `ls [--json]`: the variables, their type, the environments that hold a value, and who changed them last. Never a secret's value.
+- `set KEY [--env a,b] [--type secret|config]`: saves a value read from a pipe or a hidden prompt. Never from the command line.
+- `diff --env a --env2 b`: keys in one environment only, and same or different for the rest, by fingerprint.
