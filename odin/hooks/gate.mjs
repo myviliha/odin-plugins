@@ -355,7 +355,7 @@ async function main() {
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
   // The ODIN session goes on every call, through the relay or directly (ODIN-686).
-  const out = await answer(input, { cache: sessionCache(input.session_id), send: (path, body, session) => relayed(path, body, { conversation, session, direct: () => post(path, body, { auth, session }) }) });
+  const out = await answer(input, { cache: sessionCache(input.session_id), send: (path, body, session) => relayed(path, body, { auth, conversation, session, direct: () => post(path, body, { auth, session }) }) });
   if (out) process.stdout.write(JSON.stringify(out));
 }
 

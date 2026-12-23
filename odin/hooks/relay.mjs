@@ -9,6 +9,7 @@
  * Standard library only.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, unlinkSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir, userInfo } from "node:os";
@@ -31,10 +32,13 @@ export const apiOf = (env = process.env) => (env.VILIHA_API ?? DEFAULT_API).repl
 /** The relay's address: a named pipe on Windows, else a socket in this user's temporary folder. The `2` is the request's shape: a relay
  *  of 0.7.26 or before, still running after an update, does not forward the ODIN session (ODIN-686), so the hooks use a new one. */
 export function socketPath(platform = process.platform, user = userInfo().username, dir = tmpdir()) {
-  return platform === "win32" ? `\\\\.\\pipe\\viliha-relay-2-${user}` : join(dir, `viliha-relay-2-${user}.sock`);
+  return platform === "win32" ? `\\\\.\\pipe\\viliha-relay-3-${user}` : join(dir, `viliha-relay-3-${user}.sock`);
 }
 
 /** One call to the server: `{ status, body }`, status 0 when it could not be reached in time. Never throws. */
+// Which sign-in a call was made under, never the token itself.
+const keyOf = (auth) => createHash("sha256").update(String(auth)).digest("hex");
+
 async function forward(api, auth, fetchImpl, path, body, ms, conversation, session) {
   try {
     // The conversation's id comes from the hook (its parent is the agent's own process); the relay is a different process, so it could not
@@ -51,7 +55,8 @@ async function forward(api, auth, fetchImpl, path, body, ms, conversation, sessi
  * The relay for one server and one token. A request is one JSON line `{ api, path, body, wait, ms }`; the answer is one JSON line.
  * `wait: false` answers 202 at once and sends after. `onIdle` runs when no call came for `idleMs`.
  */
-export function serve({ api, auth, fetchImpl = fetch, idleMs = IDLE_MS, onIdle = () => {} }) {
+export function serve({ api, auth, reread = token, fetchImpl = fetch, idleMs = IDLE_MS, onIdle = () => {} }) {
+  let current = auth;
   let timer;
   const idle = () => {
     clearTimeout(timer);
@@ -72,7 +77,13 @@ export function serve({ api, auth, fetchImpl = fetch, idleMs = IDLE_MS, onIdle =
         return conn.end(`${JSON.stringify(REFUSED)}\n`);
       }
       if (req.api !== api || !PATHS.has(req.path)) return conn.end(`${JSON.stringify(REFUSED)}\n`);
-      const call = forward(api, auth, fetchImpl, req.path, req.body ?? {}, req.ms ?? 3000, req.conversation, req.session);
+      // ODIN-988: a new sign-in since this relay started. Read it again; if it is not the hook's either, the hook calls directly.
+      if (req.key && req.key !== keyOf(current)) {
+        const fresh = reread();
+        if (!fresh || keyOf(fresh) !== req.key) return conn.end(`${JSON.stringify(REFUSED)}\n`);
+        current = fresh;
+      }
+      const call = forward(api, current, fetchImpl, req.path, req.body ?? {}, req.ms ?? 3000, req.conversation, req.session);
       if (req.wait === false) return conn.end(`${JSON.stringify({ status: 202, body: {} })}\n`);
       conn.end(`${JSON.stringify(await call)}\n`);
     });
@@ -84,14 +95,14 @@ export function serve({ api, auth, fetchImpl = fetch, idleMs = IDLE_MS, onIdle =
 
 /** Ask the relay: `{ status, body }` (status 0 when the server did not answer the relay), or null when there is no relay, it refused,
  *  or it did not answer in time: the caller then calls the server itself. */
-export function viaRelay(path, body, { api = apiOf(), wait = true, ms = 3000, socket = socketPath(), conversation, session } = {}) {
+export function viaRelay(path, body, { api = apiOf(), wait = true, ms = 3000, socket = socketPath(), conversation, session, auth } = {}) {
   return new Promise((done) => {
     let raw = "";
     const conn = createConnection(socket);
     const give = (v) => (conn.destroy(), done(v));
     conn.setTimeout(ms + 500, () => give(null));
     conn.setEncoding("utf8");
-    conn.on("connect", () => conn.write(`${JSON.stringify({ api, path, body, wait, ms, conversation, session })}\n`));
+    conn.on("connect", () => conn.write(`${JSON.stringify({ api, path, body, wait, ms, conversation, session, key: auth ? keyOf(auth) : undefined })}\n`));
     conn.on("data", (c) => {
       raw += c;
       if (!raw.includes("\n")) return;
@@ -116,8 +127,8 @@ export function startRelay(env = process.env) {
 }
 
 /** Through the relay when it answers, else directly, starting a relay for next time. */
-export async function relayed(path, body, { direct, wait = true, ms = 3000, env = process.env, socket = socketPath(), start = startRelay, conversation, session } = {}) {
-  const r = await viaRelay(path, body, { api: apiOf(env), wait, ms, socket, conversation, session });
+export async function relayed(path, body, { direct, wait = true, ms = 3000, env = process.env, socket = socketPath(), start = startRelay, conversation, session, auth } = {}) {
+  const r = await viaRelay(path, body, { api: apiOf(env), wait, ms, socket, conversation, session, auth });
   if (r) return r;
   start(env);
   return direct();
