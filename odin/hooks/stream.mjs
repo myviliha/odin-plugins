@@ -229,6 +229,7 @@ function turnWork(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
   const lines = read(transcriptPath).split("\n").filter((l) => l.trim());
   let changed = false;
   let kept = false;
+  let edits = 0;
   for (let i = lines.length - 1; i >= 0; i--) {
     const e = JSON.parse(lines[i]);
     const c = e?.message?.content;
@@ -238,11 +239,14 @@ function turnWork(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
       if (b?.type !== "tool_use") continue;
       const name = String(b.name ?? "");
       if (name.endsWith("odin_update_working_state")) kept = true;
-      if (EDITS.has(name)) changed = true;
+      if (EDITS.has(name)) {
+        changed = true;
+        edits += 1;
+      }
       if (name === "Bash" && WORK.test(String(b.input?.command ?? ""))) changed = true;
     }
   }
-  return { changed, kept };
+  return { changed, kept, edits };
 }
 
 export function stateOwed(transcriptPath, read) {
@@ -255,12 +259,14 @@ export function stateOwed(transcriptPath, read) {
 }
 
 /**
- * Right after a commit, push, merge or merge request, while the agent is still working, remind it to keep the working state: said here,
+ * Right after the turn's first file edit, or a commit, push, merge or merge request, while the agent is still working, remind it to keep the working state: said here,
  * in the turn, it is a line of context; left to the Stop hook it ends the turn with "Stop hook reported a problem" (Suman 2026-12-16).
  */
-export function workOut(hook, input, kept) {
-  if (hook !== "PostToolUse" || input?.tool_name !== "Bash" || kept) return null;
-  if (!WORK.test(String(input?.tool_input?.command ?? ""))) return null;
+export function workOut(hook, input, kept, edits = 1) {
+  if (hook !== "PostToolUse" || kept) return null;
+  // ODIN-990: an edit is said once, at the first; a later one would repeat the same line.
+  const edited = EDITS.has(input?.tool_name) && edits <= 1;
+  if (!edited && !(input?.tool_name === "Bash" && WORK.test(String(input?.tool_input?.command ?? "")))) return null;
   return {
     hookSpecificOutput: {
       hookEventName: "PostToolUse",
@@ -318,7 +324,8 @@ async function main() {
   let remind = null;
   if (process.env.VILIHA_RECORD !== "off" && input.hook_event_name === "PostToolUse" && input.transcript_path) {
     try {
-      remind = workOut(input.hook_event_name, input, turnWork(input.transcript_path).kept);
+      const turn = turnWork(input.transcript_path);
+      remind = workOut(input.hook_event_name, input, turn.kept, turn.edits);
     } catch {
       remind = null;
     }
