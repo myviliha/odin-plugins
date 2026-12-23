@@ -77,7 +77,7 @@ export function serve({ api, auth, reread = token, fetchImpl = fetch, idleMs = I
         return conn.end(`${JSON.stringify(REFUSED)}\n`);
       }
       if (req.api !== api || !PATHS.has(req.path)) return conn.end(`${JSON.stringify(REFUSED)}\n`);
-      // ODIN-985: a new sign-in since this relay started. Read it again; if it is not the hook's either, the hook calls directly.
+      // ODIN-988: a new sign-in since this relay started. Read it again; if it is not the hook's either, the hook calls directly.
       if (req.key && req.key !== keyOf(current)) {
         const fresh = reread();
         if (!fresh || keyOf(fresh) !== req.key) return conn.end(`${JSON.stringify(REFUSED)}\n`);

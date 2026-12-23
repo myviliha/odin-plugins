@@ -89,7 +89,7 @@ test("with no relay the hook calls the server itself and starts a relay for next
   await r.close();
 });
 
-test("after a new sign-in the relay takes the new token; a token it cannot read is never forwarded with the old one (ODIN-985)", async () => {
+test("after a new sign-in the relay takes the new token; a token it cannot read is never forwarded with the old one (ODIN-988)", async () => {
   let stored = "odink_t";
   const r = await relay({}, { reread: () => stored });
   const call = (auth) => viaRelay("/v1/gate", {}, { api: API, socket: r.socket, auth });

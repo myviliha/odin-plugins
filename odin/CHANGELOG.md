@@ -2,7 +2,7 @@
 
 ## 0.7.31 (2026-12-23)
 
-- A new sign-in takes effect at once (ODIN-985): the hooks' relay kept the token it started with, so after `/odin:login` every
+- A new sign-in takes effect at once (ODIN-988): the hooks' relay kept the token it started with, so after `/odin:login` every
   action could still be checked, and warned "NO SESSION", under the old sign-in until the relay had been idle for 30 minutes.
 - The package version now carries 0.7.30's changes too: 0.7.30 was released without its version number.
 
