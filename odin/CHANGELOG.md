@@ -1,5 +1,10 @@
 # ODIN plugin changelog
 
+## 0.7.32 (2026-12-23)
+
+- No more "Stop hook reported a problem" after a turn that edited files (ODIN-990): the reminder to keep the working state now
+  comes at the first edit, during the turn. The Stop hook still asks if it was not kept.
+
 ## 0.7.31 (2026-12-23)
 
 - A new sign-in takes effect at once (ODIN-988): the hooks' relay kept the token it started with, so after `/odin:login` every

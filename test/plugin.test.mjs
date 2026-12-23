@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { askOut, clock, eventsBody, fetchContext, lastAnswer, stateOut, stateOwed, stopOut, took, turnStart, send, toEvent, token } from "../odin/hooks/stream.mjs";
+import { workOut, askOut, clock, eventsBody, fetchContext, lastAnswer, stateOut, stateOwed, stopOut, took, turnStart, send, toEvent, token } from "../odin/hooks/stream.mjs";
 
 test("each hook becomes one event; edits name only the file, prompts send their length and text", () => {
   assert.equal(toEvent({ hook_event_name: "SessionStart", session_id: "s1", cwd: "/work/rainbow", source: "startup" }, "eop").kind, "session_start");
@@ -134,4 +134,12 @@ test("a turn's end carries the agent's last answer, and a turn that changed work
   assert.equal(stateOut("Stop", true, false).decision, "block", "asked once");
   assert.equal(stateOut("Stop", true, true), null, "never twice in a row");
   assert.equal(toEvent({ hook_event_name: "Stop" }).text, undefined, "no transcript, no text");
+});
+
+test("the working state is asked for at the turn's first edit, in the turn, not by a warning at its end (ODIN-990)", () => {
+  const edit = { tool_name: "Edit", tool_input: {} };
+  assert.match(workOut("PostToolUse", edit, false, 1).hookSpecificOutput.additionalContext, /odin_update_working_state/);
+  assert.equal(workOut("PostToolUse", edit, false, 2), null, "said once");
+  assert.equal(workOut("PostToolUse", edit, true, 1), null, "already kept");
+  assert.equal(workOut("PostToolUse", { tool_name: "Read", tool_input: {} }, false, 0), null);
 });
