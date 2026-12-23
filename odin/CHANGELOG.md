@@ -2,6 +2,7 @@
 
 ## 0.7.30 (2026-12-22)
 
+- `/odin:login` (ODIN-982): the approval page no longer offers to limit a machine; the sign-in is the person only.
 - `/odin:env` and `scan/env.mjs` (ODIN-947): a repository's environment variables from ODIN Vault. `run` starts a program with
   them in that one process and writes nothing to disk; when an agent runs it, or the output is not a terminal, each secret value
   in the output is replaced by `[ODIN:KEY]`, also when it is split across chunks. `pull` writes the config values only to a file
