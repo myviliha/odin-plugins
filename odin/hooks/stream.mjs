@@ -199,11 +199,12 @@ export function askOut(hook, body, reply = null) {
   if (hook !== "UserPromptSubmit") return null;
   const ask = body?.ask;
   const parts = [];
-  // Who and where, and when this prompt was sent (ODIN-197): the reply opens with the line and closes with the time taken.
+  // Who and where, and when this prompt was sent (ODIN-197). The time a turn took is measured and shown by the Stop hook, so the agent
+  // is told not to work it out: it ran commands for it and still wrote a wrong time (ODIN-1009).
   if (reply) {
     const sent = `Prompt sent ${reply.sent}.`;
-    const close = `end the reply with "Finished HH:MM · took Xm Ys", counted from the time the prompt was sent to when you finish.`;
-    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given, then ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
+    const close = "do not write when you finished or how long it took, and run nothing to find out: ODIN shows the measured time when the turn ends.";
+    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given; ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
   }
   // What to do through ODIN on this prompt, without the person having to mention it (ODIN-240); the server leaves it out while paused.
   if (typeof body?.lead === "string" && body.lead) parts.push(body.lead);
