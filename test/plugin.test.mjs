@@ -59,13 +59,13 @@ test("ODIN's routing question reaches the agent at the prompt, and only there", 
 });
 
 
-test("every reply shows who and where: the prompt's context carries ODIN's line, the time sent and how to close the reply (ODIN-197)", () => {
+test("every reply shows who and where: the prompt's context carries ODIN's line, the time sent and that ODIN shows the time taken (ODIN-197, ODIN-1009)", () => {
   const out = askOut("UserPromptSubmit", {}, { line: "Acme · Project FLT Fleet · Sam Baker <sam@acme.test> (Admin)", sent: "23 Nov 14:03 (UTC+05:30)" });
   const text = out.hookSpecificOutput.additionalContext;
   assert.match(text, /^ODIN context: Acme · Project FLT Fleet · Sam Baker <sam@acme\.test> \(Admin\)\nPrompt sent 23 Nov 14:03 \(UTC\+05:30\)\./);
   assert.match(text, /Open your reply with the ODIN context line exactly as given/);
-  assert.match(text, /Finished HH:MM · took Xm Ys/);
-  // With ODIN down the agent still gets the prompt's time and the closing line, and the routing question is not lost.
+  assert.match(text, /do not write when you finished or how long it took/, "the Stop hook shows the measured time (ODIN-1009)");
+  // With ODIN down the agent still gets the prompt's time, and the routing question is not lost.
   const down = askOut("UserPromptSubmit", { ask: { id: "q1", question: "Is this about Fleet?" } }, { line: null, sent: "23 Nov 14:03 (UTC+05:30)" }).hookSpecificOutput.additionalContext;
   assert.match(down, /Prompt sent 23 Nov 14:03 .*could not be reached/);
   assert.match(down, /odin_route_answer/);
