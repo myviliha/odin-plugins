@@ -95,8 +95,7 @@ export function maskStream(secrets) {
     let out = "";
     let at = 0;
     pattern.lastIndex = 0;
-    let m;
-    while ((m = pattern.exec(text)) !== null) {
+    for (const m of text.matchAll(pattern)) {
       if (m.index >= cut) break;
       out += text.slice(at, m.index) + `[ODIN:${byValue.get(m[0])}]`;
       at = m.index + m[0].length;
@@ -167,7 +166,8 @@ async function call(o, method, path, { body, text = false, env = process.env, fe
   if (isAgent(env)) headers["odin-agent"] = "1";
   let res;
   try {
-    res = await fetchImpl(`${apiOf(env)}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    const api = apiOf(env);
+    res = await fetchImpl(`${api}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(30000) });
   } catch {
     throw new Error("the ODIN server could not be reached");
   }
@@ -224,9 +224,9 @@ async function runCommand(o, deps) {
 }
 
 /** True when git ignores the file. Not in a repository, or not ignored: false. */
-export function gitIgnores(file, exec = execFileSync) {
+export function gitIgnores(file, run = execFileSync) {
   try {
-    exec("git", ["check-ignore", "-q", file], { stdio: "ignore" });
+    run("git", ["check-ignore", "-q", file], { stdio: "ignore" });
     return true;
   } catch {
     return false;

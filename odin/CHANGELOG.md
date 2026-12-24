@@ -1,5 +1,9 @@
 # ODIN plugin changelog
 
+## 0.7.35 (2026-12-24)
+
+- A company can choose that agents change, run and send nothing while ODIN cannot check them (unreachable, an error, an expired sign-in or the rate limit); reading goes on. The default stays as before (ODIN-1016).
+
 ## 0.7.34 (2026-12-24)
 
 - The agent no longer works out "Finished HH:MM · took Xm Ys" (ODIN-1009). It ran commands for it and still wrote a wrong time, while

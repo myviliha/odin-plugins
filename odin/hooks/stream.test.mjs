@@ -25,7 +25,10 @@ test("no reminder for other commands, other hooks or a state already kept", () =
   assert.equal(workOut("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }, false), null);
   assert.equal(workOut("Stop", { tool_name: "Bash", tool_input: { command: "git push" } }, false), null);
   assert.equal(workOut("PostToolUse", { tool_name: "Bash", tool_input: { command: "git push" } }, true), null);
-  assert.equal(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, false), null);
+  // ODIN-990: the turn's first edit is said once; a later one, or any edit once the state is kept, is not
+  assert.match(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, false, 1).hookSpecificOutput.additionalContext, /odin_update_working_state/);
+  assert.equal(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, false, 2), null);
+  assert.equal(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, true, 1), null);
 });
 
 test("the Stop hook still holds once when the state is owed and nothing reminded", () => {

@@ -10,7 +10,8 @@
  * project of theirs, or no token, and the plugin stays out of the way. The one exception is the company's kill switch (ODIN-540):
  * once the server has said the company's agents are stopped, the hook keeps a small latch file (latch.mjs: the reason and when,
  * never a secret) and refuses every call that acts until a fresh answer from the server says they run again, even if the server
- * cannot be reached. Otherwise nothing is written on this machine, and this file writes nothing itself. Standard library only.
+ * cannot be reached. A company can also choose that calls that act are refused whenever ODIN cannot be asked (ODIN-1016), which is kept
+ * in the same file. Otherwise nothing is written on this machine, and this file writes nothing itself. Standard library only.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -19,7 +20,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testChange } from "./loosened.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
-import { binding, fileLatch, record } from "./latch.mjs";
+import { binding, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
 import { sessionCache } from "./allowed.mjs";
 import { relayed } from "./relay.mjs";
 import { scopeOf, sessionHeader } from "./session.mjs";
@@ -244,6 +245,19 @@ export function stillStopped(latch) {
   return `ODIN gate: refused. ${say}${since}\nODIN cannot be reached to say they run again, so this stays refused until it answers that they do. Reading goes on.`;
 }
 
+/** What the hook says when ODIN gives no decision and the company chose to refuse what acts then (ODIN-1016): why, and what to do. */
+export function notChecked(status) {
+  const [why, fix] =
+    status === 0
+      ? ["ODIN cannot be reached", "Check the connection, then try again."]
+      : status === 401
+        ? ["this machine's ODIN sign-in has expired or was revoked", "The person signs in again with /odin:login."]
+        : status === 429
+          ? ["ODIN's rate limit was reached", "Wait a minute, then try again."]
+          : [`ODIN answered with an error (${status})`, "Try again in a moment."];
+  return `ODIN gate: refused. ${why}, and your company chose that agents change, run and send nothing that ODIN has not checked. Reading goes on. ${fix} Do not work around it; an administrator changes this in the ODIN console (Policy, Guard Rails, Agents).`;
+}
+
 /** The session folder's own name (its last part, never the path), so ODIN can match a folder that has no repository to a project by its
  *  name and ask the person to confirm. Nothing for the home or temporary folder, or the root: those say nothing about a project. */
 export function folderName(dir, at = {}) {
@@ -264,6 +278,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     if (r.status !== 200) {
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
+      if (refuses(latch.read())) return { systemMessage: notChecked(r.status) };
       return r.status === 0 ? { systemMessage: "ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions." } : null;
     }
     // Setup not finished (ODIN-136): the person sees it too, at every session's start until it is done or snoozed.
@@ -293,13 +308,14 @@ export async function answer(input, { env = process.env, place = where, send = p
   if (r.status !== 200) {
     const stopped = binding(latch.read());
     if (stopped && acts(input.tool_name)) return deny(stillStopped(stopped));
+    if (refuses(latch.read()) && acts(input.tool_name)) return deny(notChecked(r.status));
     return r.status === 0 ? { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` } : null;
   }
   // One entry per company, from the company the server names: another company's "running" never lifts this one's stop.
   if (typeof r.body.agents_stopped === "boolean") {
     const before = latch.read();
     const refusal = r.body.rule === "agents-stopped" && typeof r.body.reason === "string" ? r.body.reason.replace(/^ODIN gate: refused\.\s*/, "").split("\n")[0] : null;
-    const after = record(before, r.body.company ?? null, r.body.agents_stopped, refusal);
+    const after = recordChoice(record(before, r.body.company ?? null, r.body.agents_stopped, refusal), r.body.company ?? null, r.body.unreachable);
     if (after !== before) latch.write(after);
   }
   // The server's notice about the call (ODIN-686: "NO SESSION: ..." when the conversation has none), told to the person and the agent
