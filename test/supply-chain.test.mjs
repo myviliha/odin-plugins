@@ -47,6 +47,8 @@ test("child processes: only git, node and the keychain reader, never through a s
     assert.ok(!/\b(exec|execSync)\(/.test(c), `${file} uses exec with a shell string`);
     for (const m of c.matchAll(/\b(execFileSync|execFile|spawnSync|spawn)\(\s*([^,)]+)/g)) {
       if (/function|run\s*=/.test(c.slice(Math.max(0, m.index - 20), m.index))) continue;
+      // `odin env run -- <program>` starts the program the person named, by its own argument list (R-27); nothing else may
+      if (file === "scan/env.mjs" && m[1] === "spawn" && m[2].trim() === "o.child[0]") continue;
       assert.ok(allowed.has(m[2].trim()), `${file} runs ${m[2]}`);
     }
   }
