@@ -1,5 +1,10 @@
 # ODIN plugin changelog
 
+## 0.7.34 (2026-12-24)
+
+- The agent no longer works out "Finished HH:MM · took Xm Ys" (ODIN-1009). It ran commands for it and still wrote a wrong time, while
+  the line shown when the turn ends ("ODIN · took 18s") is measured.
+
 ## 0.7.33 (2026-12-24)
 
 - The gate sends the commit a branch is at and how many commits it has (ODIN-1003), so ODIN can tell the next agent which commit was
