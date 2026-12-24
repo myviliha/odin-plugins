@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.36 (2026-12-24)
+
+- In Claude Code a session starts with a few lines (the goal, the work in flight, the next step, what to avoid) and reads the rest from
+  a file ODIN keeps in Claude's own memory for the folder: how you work, the project's rules and where things are. It is yours alone,
+  holds one project and no credential, and is removed when you no longer reach the project. `VILIHA_MEMORY=off` keeps none (ODIN-1020).
+
 ## 0.7.35 (2026-12-24)
 
 - A company can choose that agents change, run and send nothing while ODIN cannot check them (unreachable, an error, an expired sign-in or the rate limit); reading goes on. The default stays as before (ODIN-1016).
