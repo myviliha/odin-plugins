@@ -4,7 +4,7 @@
 // Claude Code. Nothing here reaches the network, the disk or git: the server, the place, the latch and the file lists are given.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { acts, answer, folderName, LOCAL_READS, slim, stillStopped } from "./gate.mjs";
+import { acts, answer, folderName, LOCAL_READS, slim, stillStopped, where } from "./gate.mjs";
 import { empty, record } from "./latch.mjs";
 
 const memoryLatch = (state = null) => ({ state, read() { return this.state; }, write(s) { this.state = s; }, clear() { this.state = null; } });
@@ -173,4 +173,12 @@ test("a plain allow is reused for the same target, but never for an edit that lo
   const elsewhere = await answer(input(), { env: { VILIHA_PROJECT: "other" }, place, send: async () => allow, latch: memoryLatch(), files: () => [], staged: () => [], cache });
   assert.equal(elsewhere, null);
   assert.ok([...kept].some((k) => k.includes('other')), "an allow in another project is kept under that project, not reused from this one");
+});
+
+test("the commit a branch is at and its count go with each check, and nothing when git gives none (ODIN-1003)", () => {
+  const git = (answers) => (_cwd, args) => answers[args.join(" ")] ?? null;
+  const at = where("/work/app", git({ "rev-parse --abbrev-ref HEAD": "main", "rev-parse HEAD": "0a40c27463e93798c7b90a40c27463e93798c7b9", "rev-list --count HEAD": "42" }));
+  assert.deepEqual([at.branch, at.head, at.commits], ["main", "0a40c27463e93798c7b90a40c27463e93798c7b9", 42]);
+  const none = where("/work/app", git({}));
+  assert.ok(!("head" in none) && !("commits" in none));
 });

@@ -1,5 +1,10 @@
 # ODIN plugin changelog
 
+## 0.7.33 (2026-12-24)
+
+- The gate sends the commit a branch is at and how many commits it has (ODIN-1003), so ODIN can tell the next agent which commit was
+  last tested and how many commits the code has moved on since. Never a file or a command's output.
+
 ## 0.7.32 (2026-12-23)
 
 - No more "Stop hook reported a problem" after a turn that edited files (ODIN-990): the reminder to keep the working state now

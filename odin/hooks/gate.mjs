@@ -69,10 +69,14 @@ const gitRaw = (cwd, args) => {
   }
 };
 
+/** The commit and its count as ODIN takes them; nothing when git gave none (a folder with no commit yet). */
+const commit = (head, count) => ({ ...(/^[0-9a-f]{7,64}$/.test(head ?? "") ? { head } : {}), ...(/^\d+$/.test(count ?? "") ? { commits: Number(count) } : {}) });
+
 /** Where the session runs: the repository's remote, root and branch (the ticket it names goes on the presence ODIN records, ODIN-469),
- *  and the machine's home and temporary folders. */
+ *  the commit it is at and how many commits it has (ODIN-1003: whether a branch's last test still holds), and the machine's home and
+ *  temporary folders. */
 export function where(cwd, run = git) {
-  return { remote: run(cwd, ["remote", "get-url", "origin"]), root: run(cwd, ["rev-parse", "--show-toplevel"]), branch: run(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]), home: homedir(), tmp: tmpdir() };
+  return { remote: run(cwd, ["remote", "get-url", "origin"]), root: run(cwd, ["rev-parse", "--show-toplevel"]), branch: run(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]), ...commit(run(cwd, ["rev-parse", "HEAD"]), run(cwd, ["rev-list", "--count", "HEAD"])), home: homedir(), tmp: tmpdir() };
 }
 
 /** A shell command that pushes, or commits (earned autonomy, ODIN-541): the files it ships or commits are sent so ODIN can tell what kind
