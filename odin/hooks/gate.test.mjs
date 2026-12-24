@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { acts, answer, folderName, LOCAL_READS, slim, stillStopped, where } from "./gate.mjs";
-import { empty, record } from "./latch.mjs";
+import { empty, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
 
 const memoryLatch = (state = null) => ({ state, read() { return this.state; }, write(s) { this.state = s; }, clear() { this.state = null; } });
 const place = () => ({ remote: "git@example.com:acme/app.git", root: "/work/app", branch: "main" });
@@ -181,4 +181,54 @@ test("the commit a branch is at and its count go with each check, and nothing wh
   assert.deepEqual([at.branch, at.head, at.commits], ["main", "0a40c27463e93798c7b90a40c27463e93798c7b9", 42]);
   const none = where("/work/app", git({}));
   assert.ok(!("head" in none) && !("commits" in none));
+});
+
+// ODIN-1016: a company can choose that what acts is refused while ODIN cannot be asked.
+const chose = (choice, company = "c1") => ({ status: 200, body: { decision: "allow", agents_stopped: false, company, unreachable: choice } });
+const decisionOf = (r) => r.out?.hookSpecificOutput?.permissionDecision ?? null;
+
+test("a company that chose refuse has what acts refused when ODIN gives no decision, and reads go on (ODIN-1016)", async () => {
+  const latch = memoryLatch();
+  assert.equal(decisionOf(await ask(input(), { status: 0, body: {} }, { latch })), null, "a machine never told keeps today's behaviour");
+  await ask(input(), chose("refuse"), { latch });
+  assert.equal(refuses(latch.state), true);
+  for (const [status, says] of [[0, /cannot be reached/], [500, /error \(500\)/], [503, /error \(503\)/], [401, /odin:login/], [429, /rate limit/]]) {
+    const r = await ask(input(), { status, body: {} }, { latch });
+    assert.equal(decisionOf(r), "deny", `status ${status}`);
+    assert.match(r.out.hookSpecificOutput.permissionDecisionReason, says);
+    const read = await ask(input({ tool_name: "WebSearch", tool_input: {} }), { status, body: {} }, { latch });
+    assert.equal(decisionOf(read), null, `a read at status ${status}`);
+  }
+  const start = await ask({ hook_event_name: "SessionStart", session_id: "gate-test-no-such-session", cwd: "/work/app" }, { status: 0, body: {} }, { latch });
+  assert.match(start.out.systemMessage, /change, run and send nothing/, "the person is told at the start");
+  await ask(input(), chose("allow"), { latch });
+  assert.equal(refuses(latch.state), false);
+  assert.equal(decisionOf(await ask(input(), { status: 0, body: {} }, { latch })), null, "allow again: as before");
+});
+
+test("the choice is kept per company, beside the kill switch, and an answer that does not say changes nothing (ODIN-1016)", () => {
+  let s = recordChoice(record(empty(), "c1", true, "Stopped."), "c1", "refuse");
+  assert.equal(s.companies.c1.say, "Stopped.");
+  s = record(s, "c1", false, null);
+  assert.equal(refuses(s), true, "the agents run again, and the choice stays");
+  assert.equal(recordChoice(s, "c1", undefined), s, "an older server says nothing");
+  s = recordChoice(record(s, "c2", false, null), "c2", "allow");
+  assert.equal(refuses(s), false, "c2 was heard from last and allows");
+  assert.equal(refuses(record(s, "c1", false, null)), true, "c1 still refuses");
+});
+
+test("the choice survives on disk (ODIN-1016)", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "odin-latch-"));
+  try {
+    const latch = fileLatch(join(dir, "latch.json"));
+    latch.write(recordChoice(empty(), "c1", "refuse"));
+    assert.equal(refuses(fileLatch(join(dir, "latch.json")).read()), true);
+    latch.write(recordChoice(latch.read(), "c1", "allow"));
+    assert.equal(latch.read(), null, "nothing to keep, no file");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
