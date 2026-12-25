@@ -12,10 +12,12 @@
  *   - The command itself is never changed, so ODIN's gate judges what really runs.
  *   - The full output can be read again: if it cannot be kept, or holds a key, the agent gets the original.
  *   - Any fault, or too little to gain, and the agent gets the original.
+ *   - What a file holds is never changed: a search is only rearranged (a repeated path written once), and what a rule cuts is named.
+ *   - How much command output there was, so the console can say what share was covered, is kept as numbers only and sent as totals.
  * Claude Code lets a hook replace the output of a command that worked, not of one that failed, so a failed run is read whole.
  * Standard library only.
  */
-import { mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,7 +38,10 @@ const TELL_MS = 800;
 /** What a command is, one of the rules' kinds, or null when any part of it is something else. */
 export function kindOf(command, rules) {
   const re = rules.command;
-  const c = String(command ?? "").replace(new RegExp(re.drop, "g"), "").trim();
+  let c = String(command ?? "").replace(new RegExp(re.drop, "g"), "");
+  // Quoted words (a search pattern with a | in it) are not the command's own parts.
+  if (re.mask) c = c.replace(new RegExp(re.mask, "g"), "Q");
+  c = c.trim();
   if (!c || new RegExp(re.refuse).test(c)) return null;
   let kind = null;
   for (const part of c.split(new RegExp(re.split))) {
@@ -85,11 +90,59 @@ function fold(text, rule, always) {
   return { text: out.join("\n"), left };
 }
 
+/**
+ * A search or a listing, rearranged: matches of one file under its name, paths of one folder under its name, each line otherwise as it
+ * was. Past `cap` matches in a file the rest are counted and the file named; a line matching `always` is never one of them.
+ */
+function group(text, rule, always) {
+  const hit = new RegExp(rule.hit);
+  const path = new RegExp(rule.path);
+  const lines = text.split("\n");
+  const folder = (l) => (path.test(l) && !hit.test(l) ? l.slice(0, l.replace(/\/$/, "").lastIndexOf("/") + 1) : "");
+  const out = [];
+  const seen = new Map();
+  const cut = new Map();
+  let grouped = false;
+  for (let i = 0; i < lines.length; ) {
+    const m = lines[i].match(hit);
+    const dir = m ? "" : folder(lines[i]);
+    let j = i + 1;
+    if (m) {
+      while (j < lines.length && lines[j].match(hit)?.[1] === m[1]) j += 1;
+      const kept = [];
+      for (const line of lines.slice(i, j)) {
+        const n = (seen.get(m[1]) ?? 0) + 1;
+        seen.set(m[1], n);
+        if (n > rule.cap && !always.test(line.slice(m[1].length))) cut.set(m[1], (cut.get(m[1]) ?? 0) + 1);
+        else kept.push(line);
+      }
+      if (kept.length > 1) {
+        out.push(`${m[1]}:`, ...kept.map((l) => `  ${l.slice(m[1].length + 1)}`));
+        grouped = true;
+      } else out.push(...kept);
+    } else if (dir) {
+      while (j < lines.length && folder(lines[j]) === dir) j += 1;
+      if (j - i > 2) {
+        out.push(dir, ...lines.slice(i, j).map((l) => `  ${l.slice(dir.length)}`));
+        grouped = true;
+      } else out.push(...lines.slice(i, j));
+    } else out.push(lines[i]);
+    i = j;
+  }
+  let left = 0;
+  for (const [file, n] of cut) {
+    out.push(rule.more.replace("{n}", String(n)).replace("{file}", () => file));
+    left += n;
+  }
+  return { text: grouped || left ? out.join("\n") : text, left, grouped };
+}
+
 /** The text without the lines the kind's rules name, and how many those were. A line matching `rules.always` is never left out. */
 export function shorten(kind, text, rules) {
   if (!text) return { text, left: 0 };
   const always = new RegExp(rules.always, "i");
   if (kind.fold) return fold(text, kind.fold, always);
+  if (kind.group) return group(text, kind.group, always);
   const quiet = (kind.quiet ?? []).map((q) => new RegExp(q));
   const block = kind.block;
   const opens = block ? new RegExp(block.after) : null;
@@ -135,6 +188,32 @@ export function keep(id, text, dir, now = Date.now()) {
   return path;
 }
 
+/** The numbers of command output not yet told to ODIN, one file for each ODIN session, beside the kept outputs. */
+const tallyOf = (env, session) => join(`${outputsDir(env)}-seen`, `${String(session ?? "none").replace(/[^\w-]/g, "")}.txt`);
+
+/** Note one output's size. A number that cannot be kept is only a number less. */
+function count(file, chars) {
+  try {
+    mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+    appendFileSync(file, `${chars}\n`, { mode: 0o600 });
+  } catch {
+    // nothing to do
+  }
+}
+
+/** What was noted, and forget it. */
+function drain(file) {
+  try {
+    const mine = `${file}.${process.pid}`;
+    renameSync(file, mine);
+    const sizes = readFileSync(mine, "utf8").split("\n").filter(Boolean).map(Number).filter((n) => Number.isSafeInteger(n) && n >= 0);
+    rmSync(mine, { force: true });
+    return { outputs: sizes.length, chars: sizes.reduce((a, b) => a + b, 0) };
+  } catch {
+    return { outputs: 0, chars: 0 };
+  }
+}
+
 /** Ask or tell ODIN: the answer's body, or null for anything but a 200 in time. Never throws. */
 export async function odin(path, body, { env = process.env, session = null, ms = ASK_MS, auth = token(env), fetchImpl = fetch } = {}) {
   if (!auth) return null;
@@ -153,36 +232,62 @@ export async function odin(path, body, { env = process.env, session = null, ms =
   }
 }
 
-/** The hook's answer for one call, or null to leave the output as it is. */
-export async function answer(input, { env = process.env, send = odin } = {}) {
-  if (/^(?:off|0|false)$/i.test(env.VILIHA_SHORTEN ?? "")) return null;
-  if (input.hook_event_name !== "PostToolUse" || input.tool_name !== "Bash") return null;
-  const r = input.tool_response;
-  // An output Claude Code saved to a file of its own is only a part here, so the full one could not be kept.
-  if (!r || typeof r !== "object" || typeof r.stdout !== "string" || r.interrupted || r.isImage || r.is_error || r.persistedOutputPath) return null;
+/** The shortened output and its counts, or null to leave the output as it is. */
+function shortened(input, r, rules, env) {
   const stderr = typeof r.stderr === "string" ? r.stderr : "";
   const before = r.stdout.length + stderr.length;
-  if (before < FLOOR) return null;
-  const session = scopeOf(input.session_id, env).odin_session;
-  const said = await send("/v1/gate/shorten", null, { env, session });
-  const rules = said?.on === true && said.rules?.version === 1 ? said.rules : null;
-  if (!rules || before < rules.min) return null;
+  if (before < rules.min) return null;
   const kind = kindOf(input.tool_input?.command, rules);
   if (!kind) return null;
   const o = shorten(kind, r.stdout, rules);
   const e = shorten(kind, stderr, rules);
   const left = o.left + e.left;
-  if (!left) return null;
+  if (!left && !o.grouped && !e.grouped) return null;
   const full = stderr ? `${r.stdout}\n--- stderr ---\n${stderr}` : r.stdout;
   if (holdsKey(full)) return null;
   const dir = outputsDir(env);
-  const note = (path) => `\n[ODIN left out ${left} lines that ${kind.note}. Full output: ${path}]`;
+  const note = (path) => `\n[ODIN ${left ? `left out ${left} lines that ${kind.note}` : kind.group.same}. Full output: ${path}]`;
   // The gain is judged before anything is written; the path is no longer than this.
   if (o.text.length + e.text.length + note(join(dir, "x".repeat(84))).length > before * rules.worth) return null;
   const stdout = o.text + note(keep(input.tool_use_id, full, dir));
+  return {
+    saved: { kind: kind.kind, before, after: stdout.length + e.text.length, lines: left },
+    output: { ...r, stdout, ...(stderr ? { stderr: e.text } : {}) },
+  };
+}
+
+/** The hook's answer for one call, or null to leave the output as it is. */
+export async function answer(input, { env = process.env, send = odin } = {}) {
+  if (/^(?:off|0|false)$/i.test(env.VILIHA_SHORTEN ?? "")) return null;
+  if (input.hook_event_name !== "PostToolUse" || input.tool_name !== "Bash") return null;
+  const r = input.tool_response;
+  if (!r || typeof r !== "object" || typeof r.stdout !== "string" || r.interrupted || r.isImage || r.is_error) return null;
+  const before = r.stdout.length + (typeof r.stderr === "string" ? r.stderr.length : 0);
+  const session = scopeOf(input.session_id, env).odin_session;
+  const tally = tallyOf(env, session);
+  // An output Claude Code saved to a file of its own is only a part here, so the full one could not be kept.
+  if (before < FLOOR || r.persistedOutputPath) {
+    count(tally, before);
+    return null;
+  }
+  const said = await send("/v1/gate/shorten", null, { env, session });
+  const rules = said?.on === true && said.rules?.version === 1 ? said.rules : null;
+  if (!rules) {
+    // Off: what was noted while it was off is not part of what it covered. Not reached: keep it for the next time.
+    if (said) drain(tally);
+    else count(tally, before);
+    return null;
+  }
+  const done = shortened(input, r, rules, env);
+  const tell = [];
   // Counts only: never the command, the output or where it ran.
-  await send("/v1/gate/shorten/saved", { kind: kind.kind, before, after: stdout.length + e.text.length, lines: left }, { env, session, ms: TELL_MS });
-  return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: { ...r, stdout, ...(stderr ? { stderr: e.text } : {}) } } };
+  if (done) tell.push(send("/v1/gate/shorten/saved", done.saved, { env, session, ms: TELL_MS }));
+  if (said.seen === true) {
+    const seen = drain(tally);
+    tell.push(send("/v1/gate/shorten/seen", { outputs: seen.outputs + 1, chars: seen.chars + before, covered: done ? before : 0 }, { env, session, ms: TELL_MS }));
+  } else drain(tally);
+  await Promise.all(tell);
+  return done && { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: done.output } };
 }
 
 async function main() {

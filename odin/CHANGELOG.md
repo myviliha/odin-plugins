@@ -1,5 +1,13 @@
 # ODIN plugin changelog
 
+## 0.7.37 (2026-12-25)
+
+- Shorter command output also covers searches and listings (`rg`, `grep`, `git grep`, `find`): a file or folder path repeated on
+  many lines is written once, and past a set number of matches in one file the rest are counted and the file named. The lines shown
+  are as they were, warnings and errors are never cut, and the full output is kept (ODIN-1047).
+- A command followed by `head`, `tail` or `sort`, or ending `2>/dev/null`, is now recognised.
+- The console can show what share of command output was covered: ODIN is sent totals of characters only, while the feature is on.
+
 ## 0.7.36 (2026-12-25)
 
 - Shorter command output, a feature of paid ODIN plans (ODIN-125, ODIN-1047): off until your company turns it on; the
