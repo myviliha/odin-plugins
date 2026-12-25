@@ -15,6 +15,8 @@ const KEYS = [
   ["private key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----/],
 ];
 const NAMED = /\b\w*(?:secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key|access[_-]?key)\w*["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{20,})["']/i;
+/** Whether a text holds a key of a known kind, or a named secret. */
+export const holdsKey = (text) => KEYS.some(([, re]) => re.test(text)) || text.split("\n").some((l) => entropyOk(l.match(NAMED)?.[1] ?? ""));
 const PLACEHOLDER = /example|your|xxxx|changeme|placeholder|dummy|sample|test|fake|redacted|0000/i;
 const PUBLIC_ENV = /\b((?:NEXT_PUBLIC|VITE|REACT_APP|NUXT_PUBLIC|PUBLIC)_\w*(?:SECRET|PRIVATE_KEY|PASSWORD|PASSWD|SERVICE_ROLE|CLIENT_SECRET)\w*)\b/;
 const CORS = [/\borigin\s*:\s*["'`]\*["'`]/, /Access-Control-Allow-Origin["']?\s*[:,]\s*["']\*["']/i, /allow_origins\s*=\s*\[\s*["']\*["']/, /\bapp\.use\(\s*cors\(\s*\)\s*\)/, /CorsLayer::permissive\(\)|\.allow_origin\(\s*(?:tower_http::cors::)?Any\s*\)/];
@@ -24,6 +26,9 @@ const MUTATING = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const fp = (...parts) => createHash("sha256").update(parts.join("|")).digest("hex").slice(0, 16);
 
 const entropyOk = (v) => /[A-Za-z]/.test(v) && /\d/.test(v) && !PLACEHOLDER.test(v) && new Set(v).size >= 8;
+
+/** True when a text holds a known kind of key: it is never sent (ODIN-1040). */
+export const holdsSecret = (text) => KEYS.some(([, re]) => re.test(text)) || entropyOk(text.match(NAMED)?.[1] ?? "");
 
 /**
  * Findings for one file. `test` marks a test or fixture path: secrets there are reported low. Docs are not scanned.

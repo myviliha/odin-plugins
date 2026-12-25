@@ -1,5 +1,14 @@
 # ODIN plugin changelog
 
+## 0.7.36 (2026-12-25)
+
+- Shorter command output, a feature of paid ODIN plans (ODIN-125, ODIN-1047): off until your company turns it on; the
+  command and its output never leave your machine.
+- The code map knows what is inside each file (ODIN-1038 to ODIN-1046): `/odin:map` also sends the functions, classes, types and test cases of TypeScript, JavaScript, Rust and Python files with their lines, doc comments and which definitions they call, each link certain, inferred or guessed, and each pipeline job's kind, environment and path filters. Never a function's body, a constant's value or a pipeline's commands. A call on a value is followed by the types written and returned in the code; a name of one word found in only one place is no longer guessed.
+- In Claude Code a session starts with a few lines (the goal, the work in flight, the next step, what to avoid) and reads the rest from
+  a file ODIN keeps in Claude's own memory for the folder: how you work, the project's rules and where things are. It is yours alone,
+  holds one project and no credential, and is removed when you no longer reach the project. `VILIHA_MEMORY=off` keeps none (ODIN-1020).
+
 ## 0.7.35 (2026-12-24)
 
 - A company can choose that agents change, run and send nothing while ODIN cannot check them (unreachable, an error, an expired sign-in or the rate limit); reading goes on. The default stays as before (ODIN-1016).
