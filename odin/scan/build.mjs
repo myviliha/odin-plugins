@@ -3,6 +3,7 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
+import { pipelineOf } from "./pipeline.mjs";
 import { resolveRepo } from "./resolve.mjs";
 import { langOf, read as readSymbols } from "./symbols.mjs";
 import { callsOf, endpointsOf, matchedCall, screenOf, screensInCode } from "./routes.mjs";
@@ -123,7 +124,7 @@ function addSymbols(repo, facts, items, idOf, read, stats) {
 export function scanRoot(root, { depth = 3, ...deps } = {}) {
   const repos = discoverRepos(root, depth);
   const used = new Map();
-  const all = { parts: [], items: [], repos: [] };
+  const all = { parts: [], items: [], repos: [], pipelines: [] };
   for (const repo of repos) {
     let name = basename(repo);
     const n = used.get(name) ?? 0;
@@ -133,6 +134,7 @@ export function scanRoot(root, { depth = 3, ...deps } = {}) {
     all.parts.push(...r.parts);
     all.items.push(...r.items);
     all.repos.push(name);
+    all.pipelines.push({ repo: name, ...pipelineOf(repo, deps) });
   }
   return all;
 }
@@ -170,6 +172,11 @@ export function toDeltas(scan, previous = {}, { request, size = CHUNK, bytes = M
     return { items: [i], deleted: [from] };
   });
   open();
+  // ODIN-1042: each repository's pipeline jobs, with the first request.
+  if (scan.pipelines?.length) {
+    d.pipelines = scan.pipelines;
+    used += Buffer.byteLength(JSON.stringify(d.pipelines));
+  }
   for (const p of scan.parts) put({ parts: [p] });
   for (const id of gone) put({ deleted: [id] });
   for (const m of moves) put(m);
