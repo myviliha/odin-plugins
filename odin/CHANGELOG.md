@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.37 (2026-12-25)
+
+- The engineering standard is enforced in Claude Code (ODIN-930): the gate is told which sub-agent makes a call, the name of the
+  staged diff a commit would record (a hash and its file names), the names of the files that tell the repository's kind, and an ARIA
+  role an edit writes by hand (only the role). Never a file's content or a diff.
+
 ## 0.7.36 (2026-12-25)
 
 - Shorter command output, a feature of paid ODIN plans (ODIN-125, ODIN-1047): off until your company turns it on; the
