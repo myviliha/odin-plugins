@@ -3,6 +3,8 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
+import { resolveRepo } from "./resolve.mjs";
+import { langOf, read as readSymbols } from "./symbols.mjs";
 import { callsOf, endpointsOf, matchedCall, screenOf, screensInCode } from "./routes.mjs";
 
 export const CHUNK = 5000;
@@ -14,7 +16,7 @@ export const MAX_BYTES = 900 * 1024;
  * names a folder, and a call whose method and path match one endpoint. guessed: a call that fits by its path's end, or several endpoints.
  */
 /** Scan one repository: { parts, items }. `name` is the repo's id segment. */
-export function scanRepo(repo, name = basename(repo), { list = listFiles, read = readFact } = {}) {
+export function scanRepo(repo, name = basename(repo), { list = listFiles, read = readFact, stats } = {}) {
   const paths = list(repo).filter((p) => classify(p));
   const fileSet = new Set(paths);
   const facts = new Map();
@@ -32,7 +34,6 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
   const items = new Map();
   const idOf = (p) => `code:${name}/${p}`;
   const endpoints = [];
-  const fileEndpoints = new Map();
   for (const [p, f] of facts) {
     const kind = classify(p);
     const test = isTestPath(p);
@@ -53,8 +54,8 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
       }
       if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains", sure: "certain" });
     }
-    fileEndpoints.set(p, true);
   }
+  addSymbols(repo, facts, items, idOf, read, stats);
   for (const [p, f] of facts) {
     if (classify(p) !== "code" || isTestPath(p)) continue;
     const item = items.get(idOf(p));
@@ -68,6 +69,54 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
     }
   }
   return { parts, items: [...items.values()] };
+}
+
+/** How many definitions and how many links of one definition a file sends: a generated file is cut, and says so. */
+export const MAX_SYMBOLS = 1500;
+export const MAX_LINKS = 80;
+
+/** A file's structure is cut to this many bytes, so one item still fits the gateway's request. */
+const MAX_ITEM = 600 * 1024;
+
+/**
+ * The structure inside each file of a language the reader knows (ODIN-1039): `symbols` on its item, each with its links to other
+ * definitions; `refs` for what the file's own top level calls; `unknown` calls counted. A file in another language keeps no `symbols`,
+ * and the server says so. No text of the code goes with them: names, lines, a hash and the definition's own doc comment.
+ */
+function addSymbols(repo, facts, items, idOf, read, stats) {
+  const files = new Map();
+  for (const [p, f] of facts) {
+    if (!langOf(p) || classify(p) !== "code") continue;
+    try {
+      files.set(p, readSymbols(p, f.text));
+    } catch {
+      // A file the reader cannot follow keeps its file-level map.
+    }
+  }
+  const manifests = {};
+  for (const p of facts.keys()) if (p.endsWith("Cargo.toml")) manifests[p] = facts.get(p).text;
+  const { files: resolved, counts } = resolveRepo(files, { manifests });
+  if (stats) Object.assign(stats, { links: counts });
+  const link = (l) => ({ to: idOf(l.path), name: l.name, kind: l.kind, sure: l.sure, line: l.line });
+  for (const [p, r] of resolved) {
+    const item = items.get(idOf(p));
+    const symbols = (most) => r.symbols.slice(0, MAX_SYMBOLS).map((s) => ({
+      name: s.name.slice(0, 300),
+      kind: s.kind,
+      line: s.line,
+      end: s.end,
+      hash: s.hash,
+      ...(s.doc ? { doc: s.doc } : {}),
+      ...(s.exported ? { exported: true } : {}),
+      ...(s.unknown ? { unknown: s.unknown } : {}),
+      links: s.links.slice(0, most).map(link),
+    }));
+    let most = MAX_LINKS;
+    item.symbols = symbols(most);
+    while (most > 1 && Buffer.byteLength(JSON.stringify(item.symbols)) > MAX_ITEM) item.symbols = symbols((most = Math.floor(most / 2)));
+    item.refs = r.refs.slice(0, MAX_LINKS).map(link);
+    item.unknown = r.unknown;
+  }
 }
 
 /** Scan every repository under root: { parts, items, repos }. A repository's name is its folder name (suffixed if two share one). */
