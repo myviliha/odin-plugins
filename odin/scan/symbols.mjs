@@ -90,6 +90,7 @@ function reading(text, lang) {
     r.symbols.push(s);
     return s;
   };
+  r.tokens = t;
   return { t, comments, to, r, v, is, id, skip, angle, add, decl };
 }
 
@@ -615,10 +616,12 @@ const rsDoc = (c) => (c.startsWith("///") && !c.startsWith("////")) || c.startsW
 function readRust(text) {
   const C = reading(text, "rust");
   const { t, to, r, v, is, id, skip, angle, add, decl, comments } = C;
-  /** The last plain name of a type: `&'a mut Vec<Foo>` is Vec, `Arc<Foo>` is Foo. */
+  /** The last plain name of a type: `&'a mut Vec<Foo>` is Vec, `Arc<Foo>` is Foo, a slice and a primitive are themselves. */
   const typeName = (i) => {
     while (is(i, "&") || is(i, "mut") || is(i, "dyn") || is(i, "*") || is(i, "impl")) i += 1;
+    if (is(i, "[")) return "slice";
     let n = id(i);
+    if (/^(str|bool|char|[iu](8|16|32|64|128|size)|f32|f64)$/.test(n ?? "")) return n;
     while (is(i + 1, "::") && id(i + 2)) {
       i += 2;
       n = id(i);
@@ -636,6 +639,77 @@ function readRust(text) {
     }
     return last;
   };
+  /**
+   * An expression as the steps that give it its type, from i: a name or a path (maybe called), then fields, method calls and `?`;
+   * `.await` changes nothing. What follows that is not one of these ends it.
+   */
+  const steps = (i, stop = Infinity) => {
+    while (is(i, "&") || is(i, "mut") || is(i, "*")) i += 1;
+    const text = t[i]?.t === "str";
+    if (!text && !id(i)) return null;
+    const path = [text ? "" : id(i)];
+    while (is(i + 1, "::") && id(i + 2)) {
+      i += 2;
+      path.push(id(i));
+    }
+    i += 1;
+    if (is(i, "::") && is(i + 1, "<")) i = angle(i + 1);
+    const out = [{ path, call: is(i, "("), ...(text ? { text: true } : {}) }];
+    if (is(i, "(")) i = skip(i);
+    else if (is(i, "{") && /^[A-Z]/.test(path.at(-1))) {
+      out[0].literal = true;
+      i = skip(i);
+    }
+    for (;;) {
+      if (is(i, "?")) {
+        out.push({ try: true });
+        i += 1;
+      } else if (i < stop && is(i, "[")) {
+        out.push({ index: true, key: t[i + 1]?.t === "str" });
+        i = skip(i);
+      } else if (i < stop && is(i, ".") && id(i + 1)) {
+        const name = id(i + 1);
+        i += 2;
+        if (name === "await") {
+          out.push({ awaited: true });
+          continue;
+        }
+        if (is(i, "::") && is(i + 1, "<")) i = angle(i + 1);
+        out.push({ name, call: is(i, "(") });
+        if (is(i, "(")) i = skip(i);
+      } else return out;
+    }
+  };
+  /** Where each closing bracket opened, made once for the file. */
+  let opens;
+  /** The same, read backwards from the `.` before a method's name: what the method is called on. */
+  const receiverSteps = (dot) => {
+    let i = dot - 1;
+    opens ??= new Map([...to].map(([a, b]) => [b, a]));
+    for (let guard = 0; guard < 40 && i >= 0; guard++) {
+      if (is(i, "?")) i -= 1;
+      else if (is(i, ")") || is(i, "]")) i = (opens.get(i) ?? 0) - 1;
+      else if (t[i]?.t === "str") return steps(i, dot);
+      else if (is(i, ">")) return null;
+      else if (id(i)) {
+        if (is(i - 1, ".")) i -= 2;
+        else if (is(i - 1, "::") && id(i - 2)) i -= 2;
+        else return steps(i, dot);
+      } else return null;
+    }
+    return null;
+  };
+  /** A return type: its name, and whether it comes wrapped in a Result or an Option. */
+  const returned = (i) => {
+    while (is(i, "&") || is(i, "mut")) i += 1;
+    while (is(i + 1, "::") && id(i + 2)) i += 2;
+    if (/(Result|^Option)$/.test(id(i) ?? "") && is(i + 1, "<")) {
+      const inner = typeName(i + 2);
+      return { type: inner, wrapped: true };
+    }
+    const type = typeName(i);
+    return type ? { type } : null;
+  };
   const params = (open, from) => {
     const end = to.get(open) ?? open;
     for (let i = open + 1; i < end; i++) {
@@ -644,7 +718,7 @@ function readRust(text) {
         continue;
       }
       if (id(i) && is(i + 1, ":") && (is(i - 1, "(") || is(i - 1, ",") || is(i - 1, "mut"))) {
-        r.locals.push({ from, name: id(i) });
+        r.locals.push({ from, name: id(i), param: true });
         decl.add(i);
         const ty = typeName(i + 2);
         if (ty) r.bindings.push({ from, name: id(i), type: ty });
@@ -654,8 +728,22 @@ function readRust(text) {
   const inner = (s) => {
     for (let i = s.from + 1; i <= s.to && i < t.length; i++) {
       if (is(i, "fn") && id(i + 1) && i + 1 !== s.nameAt) r.locals.push({ from: s.from, name: id(i + 1), fn: true });
-      else if (is(i, "|")) {
-        for (let k = i + 1; k < i + 24 && k <= s.to && !is(k, "|") && !is(k, ";") && !is(k, "{"); k++) if (id(k) && (is(k - 1, "|") || is(k - 1, ",") || is(k - 1, "(") || is(k - 1, "mut"))) r.locals.push({ from: s.from, name: id(k) });
+      // A closure opens where a value can stand; a `|` after a name separates the patterns of a match arm.
+      else if (is(i, "|") && ["(", ",", "=", "{", "=>", "move", ";", "return"].includes(v(i - 1))) {
+        for (let k = i + 1; k < i + 40 && k <= s.to && !is(k, "|") && !is(k, ";"); k++) if (id(k) && /^[a-z_]/.test(id(k)) && !is(k + 1, "::") && ["|", ",", "(", "{", "mut", "&", "["].includes(v(k - 1))) r.locals.push({ from: s.from, name: id(k), param: true });
+      } else if (is(i, "for") && !is(i + 1, "<")) {
+        for (let k = i + 1; k < i + 16 && !is(k, "in") && !is(k, "{"); k++) if (id(k) && /^[a-z_]/.test(id(k)) && id(k) !== "mut") r.locals.push({ from: s.from, name: id(k) });
+      } else if (is(i, "=>") && i > 1) {
+        // A match arm's bindings: `Some(x) =>`, `Kind::A { b, .. } =>`.
+        // Back to where this arm starts: a `,`, `{` or `;` outside the pattern's own brackets.
+        for (let k = i - 1, depth = 0; k > i - 24 && k > s.from && !is(k, "=>") && !is(k, ";"); k--) {
+          if ([")", "]", "}"].includes(v(k))) depth += 1;
+          else if (["(", "[", "{"].includes(v(k))) {
+            if (depth === 0) break;
+            depth -= 1;
+          } else if (depth === 0 && is(k, ",")) break;
+          else if (id(k) && /^[a-z_]/.test(id(k)) && !is(k + 1, "::") && !is(k + 1, "(") && !is(k - 1, ".") && ["(", ",", "{", "|", "[", "mut", "ref", "@", "=>"].includes(v(k - 1))) r.locals.push({ from: s.from, name: id(k) });
+        }
       } else if (is(i, "let")) {
         let k = i + 1;
         if (is(k, "mut")) k += 1;
@@ -675,6 +763,10 @@ function readRust(text) {
             if (/^[A-Z]/.test(id(j)) && (is(j + 1, "{") || (is(j + 1, "::") && ["new", "default", "from", "with_capacity", "open", "connect"].includes(id(j + 2))))) ty = id(j);
           }
           if (ty) r.bindings.push({ from: s.from, name: id(k), type: ty });
+          else if (is(k + 1, "=")) {
+            const expr = steps(k + 2);
+            if (expr) r.bindings.push({ from: s.from, name: id(k), expr });
+          }
         }
       }
     }
@@ -773,6 +865,9 @@ function readRust(text) {
         const s = make(isTest ? "test" : owner ? "method" : "function", id(i + 1), end, i + 1);
         s.nameAt = i + 1;
         if (traitName) s.trait = traitName;
+        const arrow = skip(open);
+        const ret = is(arrow, "->") ? returned(arrow + 1) : null;
+        if (ret?.type) s.ret = ret;
         params(open, s.from);
         inner(s);
       } else if ((word === "struct" || word === "enum" || (word === "union" && id(i + 1))) && id(i + 1)) {
@@ -894,7 +989,8 @@ function readRust(text) {
         chain.unshift(x);
         k -= 2;
       }
-      r.refs.push({ at: i, name, kind: "call", member: true, receiver: chain.join("."), line: t[i].line });
+      const on = receiverSteps(i - 1);
+      r.refs.push({ at: i, name, kind: "call", member: true, receiver: chain.join("."), ...(on ? { on } : {}), line: t[i].line });
       continue;
     }
     const path = [name];
@@ -911,7 +1007,11 @@ function readRust(text) {
     if (is(i + 1, "!")) continue;
     if (called) r.refs.push({ at: i, name, kind: "call", path, line: t[i].line });
     else if (path.length > 1 && !is(i + 1, "::")) r.refs.push({ at: i, name, kind: "use", path, line: t[i].line });
-    else if (path.length === 1 && known.has(name) && !is(i + 1, ":") && !is(i + 1, "::")) r.refs.push({ at: i, name, kind: "use", path, line: t[i].line });
+    else if (path.length === 1 && known.has(name) && !is(i + 1, ":") && !is(i + 1, "::")) {
+      // A name in small letters is a use only where a function is passed as a value: `map(parse)`, never a field or a variable.
+      if (/^[a-z_]/.test(name) && !((is(i - 1, "(") || is(i - 1, ",")) && (is(i + 1, ")") || is(i + 1, ",")))) continue;
+      r.refs.push({ at: i, name, kind: "use", path, line: t[i].line });
+    }
   }
   return r;
 }
@@ -1124,8 +1224,11 @@ function hold(r) {
   }
   for (const ref of r.refs) {
     if (ref.from >= 0 && !loose.has(ref)) ref.from = byFrom.get(ref.from) ?? -1;
+    // Where the name stands in the file, for grading (tools/grade-links.mjs). Token indexes do not leave this function.
+    if (ref.at !== undefined) ref.off = r.tokens[ref.at].at;
     delete ref.at;
   }
+  delete r.tokens;
   for (const list of [r.bindings, r.locals]) for (const x of list) x.from = x.from < 0 ? -1 : (byFrom.get(x.from) ?? -1);
   r.symbols = r.symbols.map((s) => {
     const { from, to, ...rest } = s;

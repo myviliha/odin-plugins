@@ -71,3 +71,18 @@ test("the hash changes with the code and not with a comment or its layout", () =
   assert.equal(h("function f() { return 1; }"), h("// new\nfunction f() {\n  return 1; // one\n}"));
   assert.notEqual(h("function f() { return 1; }"), h("function f() { return 2; }"));
 });
+
+test("Rust: a receiver is typed by what a function returns, a library's value is never linked, and a one-word name is not guessed", () => {
+  const r = repo(
+    {
+      "c/src/lib.rs": "mod db;\nuse crate::db::{Pool, open};\nuse reqwest::Client;\npub fn run(rows: Vec<u8>, o: Value, wait: Box<dyn Fn()>) {\n  let p = open().unwrap();\n  p.ping();\n  o[\"a\"].as_str();\n  let c = Client::new();\n  c.ping();\n  rows.iter().ping();\n  if false || missing() {}\n  wait();\n  thing().header();\n  thing().flush_all();\n}\n",
+      "c/src/db.rs": "pub struct Pool;\nimpl Pool {\n  pub fn ping(&self) {}\n  pub fn as_str(&self) {}\n  pub fn header(&self) {}\n  pub fn flush_all(&self) {}\n}\npub fn open() -> Result<Pool, ()> { Ok(Pool) }\n",
+    },
+    { "c/Cargo.toml": '[package]\nname = "c"\n' },
+  );
+  const calls = links(r, "c/src/lib.rs", "run").filter((l) => l.startsWith("calls"));
+  assert.deepEqual(calls, ["calls c/src/db.rs#open certain", "calls c/src/db.rs#Pool::ping inferred", "calls c/src/db.rs#Pool::flush_all guessed"]);
+  assert.equal(r.counts.value, 1);
+  // `header` is one word: left unknown rather than guessed.
+  assert.equal(r.counts.unknown, 1);
+});

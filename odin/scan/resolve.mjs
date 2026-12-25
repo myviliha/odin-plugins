@@ -135,7 +135,7 @@ function rustResolver(files, crates) {
   const items = new Map(); // crate|a::b::name -> { path, i }
   const mods = new Map(); // crate|a::b -> [{ path, mod }]
   const places = new Map();
-  const typeMethods = new Map(); // crate|Type|method -> { path, i }
+  const typeMethods = new Map(); // crate|Type|method -> [{ path, i }]
   const byCrateName = new Map(crates.map((c) => [c.name, c.dir]));
   const at = (crate, parts) => `${crate}|${parts.join("::")}`;
   for (const [path, f] of files) {
@@ -146,12 +146,26 @@ function rustResolver(files, crates) {
     for (const m of f.mods) if (m.inline) push(mods, at(place.crate, [...place.mod, ...m.mod, m.name]), { path, mod: [...m.mod, m.name] });
     f.symbols.forEach((s, i) => {
       if (s.kind === "test") return;
-      if (s.owner) typeMethods.set(`${place.crate}|${s.owner}|${bare(s.name)}`, { path, i });
+      if (s.owner) push(typeMethods, `${place.crate}|${s.owner}|${bare(s.name)}`, { path, i });
       else if (!items.has(at(place.crate, [...place.mod, ...s.mod, s.name]))) items.set(at(place.crate, [...place.mod, ...s.mod, s.name]), { path, i });
     });
   }
   const symbol = (hit) => files.get(hit.path).symbols[hit.i];
-  const method = (type, name) => typeMethods.get(`${places.get(type.path).crate}|${symbol(type).name}|${name}`);
+  /** The types of one name in a crate: two of them make a method found by name alone anybody's. */
+  const namesakes = new Map();
+  for (const [path, f] of files) {
+    if (f.lang === "rust") for (const s of f.symbols) if (TYPES.has(s.kind) && !s.owner) push(namesakes, `${places.get(path).crate}|${s.name}`, path);
+  }
+  /** A type's method: the one written in the type's own file, else the only one there is for a type whose name is the only one. */
+  const method = (type, name) => {
+    const crate = places.get(type.path).crate;
+    const all = typeMethods.get(`${crate}|${symbol(type).name}|${name}`) ?? [];
+    const near = all.filter((m) => m.path === type.path);
+    if (near.length) return near.length === 1 ? near[0] : undefined;
+    return all.length === 1 && (namesakes.get(`${crate}|${symbol(type).name}`)?.length ?? 0) <= 1 ? all[0] : undefined;
+  };
+  /** `Enum::Variant`: the definition that holds it is the enum. */
+  const variant = (type, name) => (symbol(type).kind === "enum" && /^[A-Z]/.test(name) ? { ...type, variant: true } : null);
   const sameMod = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
   /** `segs` looked up from the module `parts` of `crate`, through its items and what it re-exports. */
@@ -162,7 +176,7 @@ function rustResolver(files, crates) {
     if (direct) return direct;
     if (full.length >= 2 && /^[A-Z]/.test(full.at(-2))) {
       const type = lookup(crate, full.slice(0, -2), [full.at(-2)], depth + 1);
-      if (type && TYPES.has(symbol(type).kind)) return method(type, full.at(-1)) ?? { external: true };
+      if (type && !type.external && TYPES.has(symbol(type).kind)) return method(type, full.at(-1)) ?? variant(type, full.at(-1)) ?? { external: true };
     }
     // The longest module on the way, and what that module takes from elsewhere.
     for (let n = full.length - 1; n >= 0; n--) {
@@ -203,7 +217,8 @@ function rustResolver(files, crates) {
     }
     if (head === "Self") {
       if (!ctx.owner || rest.length !== 1) return null;
-      return typeMethods.get(`${ctx.crate}|${ctx.owner}|${rest[0]}`) ?? null;
+      const own = items.get(at(ctx.crate, [...ctx.mod, ctx.owner])) ?? resolve([ctx.owner], { ...ctx, owner: undefined }, depth + 1);
+      return own && !own.external ? (method(own, rest[0]) ?? variant(own, rest[0])) : null;
     }
     const own = items.get(at(ctx.crate, [...ctx.mod, ...segs]));
     if (own) return own;
@@ -226,7 +241,7 @@ function rustResolver(files, crates) {
     const inner = ref?.mod ?? symbolOrNull?.mod ?? [];
     return { path, crate: place.crate, mod: [...place.mod, ...inner], inner, owner: symbolOrNull?.owner ?? ref?.owner };
   };
-  return { resolve, context, method };
+  return { resolve, context, method, symbol };
 }
 
 // ---------------------------------------------------------------- Python
@@ -262,14 +277,14 @@ function pyResolver(files, set, ix) {
  * Every file's symbols with their links: `files` maps a path to what symbols.mjs read; `manifests` maps a Cargo.toml's path to its
  * text. Returns { files: path -> { symbols, refs }, counts }. A link is { path, name, kind, sure, line }.
  */
-export function resolveRepo(files, { manifests = {} } = {}) {
+export function resolveRepo(files, { manifests = {}, sites } = {}) {
   const set = new Set(files.keys());
   const ix = index(files);
   const js = jsResolver(files, set, ix);
   const py = pyResolver(files, set, ix);
   const rust = rustResolver(files, cratesOf(manifests));
   const named = new Map([...files].map(([p, f]) => [p, keys(f)]));
-  const counts = { certain: 0, inferred: 0, guessed: 0, unknown: 0, external: 0, local: 0 };
+  const counts = { certain: 0, inferred: 0, guessed: 0, unknown: 0, value: 0, external: 0, undefined_here: 0, local: 0 };
   const out = new Map();
 
   for (const [path, f] of files) {
@@ -279,7 +294,8 @@ export function resolveRepo(files, { manifests = {} } = {}) {
     let topUnknown = 0;
     const locals = new Map();
     for (const l of f.locals) push(locals, `${l.from} ${l.name}`, l);
-    const bindings = new Map(f.bindings.map((b) => [`${b.from} ${b.name}`, b.type]));
+    const bindings = new Map(f.bindings.filter((b) => b.type).map((b) => [`${b.from} ${b.name}`, b.type]));
+    const exprs = new Map(f.bindings.filter((b) => b.expr).map((b) => [`${b.from} ${b.name}`, b.expr]));
     const symbolOf = (i) => (i >= 0 ? f.symbols[i] : null);
 
     const sym = (hit) => files.get(hit.path).symbols[hit.i];
@@ -290,6 +306,103 @@ export function resolveRepo(files, { manifests = {} } = {}) {
       }
       const hit = (f.lang === "js" ? js : py).local(path, name);
       return hit && hit.i !== undefined ? hit : null;
+    };
+    /** The language's own types: what is called on them is library code. */
+    const STD = /^(str|String|Vec|slice|bool|char|[iu](8|16|32|64|128|size)|f32|f64|HashMap|HashSet|BTreeMap|BTreeSet|VecDeque|Option|Result|Value|Uuid|DateTime|Duration|Instant|PathBuf|Path|Regex|Bytes)$/;
+    /** A type written in the file `where`, as { hit } in the repository, { std }, or null when it cannot be told. */
+    const typeAt = (where, name, owner) => {
+      if (name === "Self") name = owner;
+      if (!name) return null;
+      const hit = rust.resolve([name], rust.context(where, { owner }));
+      if (hit && !hit.external && TYPES.has(sym(hit).kind)) return { hit };
+      // A type taken from a library (`use reqwest::Client`) is not one of ours.
+      return hit?.external || STD.test(name) ? { std: true, keeps: ADAPTERS } : null;
+    };
+    const PRODUCERS = /^(iter|into_iter|iter_mut|chars|bytes|lines|split|split_whitespace|char_indices|keys|values|to_lowercase|to_uppercase|trim|trim_start|trim_end)$/;
+    const ADAPTERS = /^(iter|into_iter|filter|take|skip|rev|cloned|copied|enumerate|peekable|chain|zip|step_by|map|filter_map|flat_map|take_while|skip_while|trim\w*|to_\w+|as_\w+|chars|bytes|lines|split\w*)$/;
+    const JSON_KEEPS = /^(as_\w+|get|get_mut|pointer|unwrap|unwrap_or|unwrap_or_default|expect|iter|into_iter|cloned|copied|clone|filter|take|skip|rev|first|last|next|values|keys|chars|split\w*|lines|trim\w*|to_\w+|map)$/;
+    const CHAIN = /^(?!unwrap|expect)\w+$/;
+    /** The type an expression's steps give, told from what is written: bindings, fields and what functions return. */
+    const typeOf = (steps, ref, depth = 0) => {
+      const holder = symbolOf(ref.from);
+      const owner = holder?.owner;
+      const [first, ...rest] = steps;
+      let type = null;
+      let wrapped = false;
+      const out = (hit) => {
+        const ret = sym(hit).ret;
+        if (!ret) return false;
+        type = typeAt(hit.path, ret.type, sym(hit).owner);
+        wrapped = Boolean(ret.wrapped);
+        return Boolean(type);
+      };
+      // What a string is the key of is a map of text, as JSON is: what it gives is the library's.
+      const keyed = steps.findLastIndex((s) => s.index && s.key);
+      if (keyed >= 0) return then({ std: true, keeps: JSON_KEEPS }, steps.slice(keyed + 1));
+      if (first.text) type = { std: true, keeps: ADAPTERS };
+      else if (first.literal) type = typeAt(path, first.path.at(-1), owner);
+      else if (first.call) {
+        const hit = rust.resolve(first.path, rust.context(path, holder));
+        // A call into a library and what is chained on it, up to where it is awaited or unwrapped.
+        if (hit?.external && first.path.length > 1) return then({ std: true, keeps: CHAIN }, rest);
+        if (!hit || hit.external || !out(hit)) return null;
+      } else if (first.path.length === 1) {
+        const name = first.path[0];
+        if (name === "self") type = typeAt(path, owner, owner);
+        else {
+          const written = bindings.get(`${ref.from} ${name}`);
+          if (written) type = typeAt(path, written, owner);
+          else {
+            const expr = exprs.get(`${ref.from} ${name}`);
+            const told = expr && depth < 4 ? then(typeOf(expr, ref, depth + 1), rest) : null;
+            if (told) return told;
+          }
+        }
+      }
+      if (!type) {
+        // An iterator or a piece of text made by a method no definition here has: the adapters on it are the library's.
+        const at = rest.findIndex((s) => s.call && PRODUCERS.test(s.name) && !ix.methods.rust.has(s.name));
+        return at >= 0 ? then({ std: true, keeps: ADAPTERS }, rest.slice(at + 1)) : null;
+      }
+      return then({ ...type, wrapped: type.wrapped ?? wrapped }, rest);
+    };
+    /** The fields, method calls and `?` that follow a value of a known type. */
+    const then = (start, rest) => {
+      let type = start;
+      for (const step of rest) {
+        if (!type) return null;
+        if (step.awaited) {
+          if (type.keeps === CHAIN) return null;
+          continue;
+        }
+        if (step.index) {
+          if (!type.keeps) return null;
+          continue;
+        }
+        if (step.try && type.keeps === CHAIN) return null;
+        if (step.try || ((step.name === "unwrap" || step.name === "expect") && type.wrapped)) {
+          type = { ...type, wrapped: false };
+          continue;
+        }
+        // Still wrapped: what is called now is the Result's or the Option's own.
+        if (type.wrapped) return { std: true };
+        if (type.std) {
+          if (step.call && type.keeps?.test(step.name)) continue;
+          return step.name === "clone" || step.name === "to_string" || step.name === "as_str" ? type : null;
+        }
+        if (step.name === "clone") continue;
+        const s = sym(type.hit);
+        if (step.call) {
+          const m = methodOf(type.hit, step.name);
+          const ret = m && sym(m).ret;
+          type = ret ? typeAt(m.path, ret.type, sym(m).owner) : null;
+          if (type) type = { ...type, wrapped: Boolean(ret.wrapped) };
+        } else {
+          const named = files.get(type.hit.path).fields[`${s.name}.${step.name}`];
+          type = named ? typeAt(type.hit.path, named, s.name) : null;
+        }
+      }
+      return type;
     };
     const methodOf = (type, name, seen = new Set()) => {
       if (f.lang === "rust") return rust.method(type, name) ?? null;
@@ -311,8 +424,10 @@ export function resolveRepo(files, { manifests = {} } = {}) {
     /** A method call whose receiver's type is not known: one method of that name in the repository is a guess. */
     const byNameOnly = (name) => {
       const all = ix.methods[f.lang].get(name) ?? [];
-      if (!all.length) return { external: true };
-      if (all.length === 1 && !COMMON.has(name)) return { ...all[0], sure: "guessed" };
+      // No definition of this name anywhere in the repository: a library's, counted as its own class.
+      if (!all.length) return { external: true, none: true };
+      // Only a name of more than one word is distinctive enough: graded on two repositories, a single word led elsewhere (`header`, `post`).
+      if (all.length === 1 && !COMMON.has(name) && /_|[a-z][A-Z]/.test(name)) return { ...all[0], sure: "guessed" };
       return null;
     };
 
@@ -323,30 +438,28 @@ export function resolveRepo(files, { manifests = {} } = {}) {
       if (f.lang === "rust") {
         const ctx = rust.context(path, holder, ref);
         if (ref.member) {
-          const recv = ref.receiver;
-          let type = null;
-          if (recv === "self" && holder?.owner) {
-            type = typeNamed(holder.owner, from);
+          if (ref.receiver === "self" && holder?.owner) {
+            const type = typeNamed(holder.owner, from);
             const hit = type && methodOf(type, ref.name);
             if (hit) return { ...hit, sure: "certain" };
-          } else if (recv && recv !== "?") {
-            const parts = recv.split(".");
-            let name = parts.length === 1 ? bindings.get(`${from} ${parts[0]}`) : parts[0] === "self" && parts.length === 2 ? f.fields[`${holder?.owner}.${parts[1]}`] : null;
-            if (name === "Self") name = holder?.owner;
-            if (name) {
-              type = typeNamed(name, from);
-              if (!type) return { external: true };
-              const hit = methodOf(type, ref.name);
-              return hit ? { ...hit, sure: "inferred" } : { external: true };
-            }
+          }
+          const type = ref.on && typeOf(ref.on, ref);
+          if (type?.std || type?.wrapped) return { external: true };
+          if (type?.hit) {
+            const hit = methodOf(type.hit, ref.name);
+            return hit ? { ...hit, sure: "inferred" } : { external: true };
           }
           return byNameOnly(ref.name);
         }
         const segs = ref.path ?? [ref.name];
         if (segs[0] === "?") return null;
-        if (segs.length === 1 && mine(segs[0])) return mine(segs[0])[0].fn ? { local: true } : ref.kind === "call" ? null : { local: true };
+        const local = segs.length === 1 ? mine(segs[0]) : null;
+        if (local?.some((l) => l.fn)) return { local: true };
+        // A call of a parameter or a variable runs whatever was put there.
+        if (local && ref.kind !== "call") return { local: true };
+        if (local?.some((l) => l.param)) return { value: true };
         const hit = rust.resolve(segs, ctx);
-        if (!hit) return { external: true };
+        if (!hit) return local ? { value: true } : { external: true };
         return hit.external ? hit : { ...hit, sure: "certain" };
       }
       const names = f.lang === "js" ? js : py;
@@ -393,7 +506,7 @@ export function resolveRepo(files, { manifests = {} } = {}) {
         return byNameOnly(ref.name);
       }
       const own = mine(ref.name);
-      if (own && !(holder && holder.name === ref.name)) return own.some((l) => l.fn) ? { local: true } : ref.kind === "call" || ref.kind === "new" ? null : { local: true };
+      if (own && !(holder && holder.name === ref.name)) return own.some((l) => l.fn) ? { local: true } : ref.kind === "call" || ref.kind === "new" ? { value: true } : { local: true };
       const hit = names.local(path, ref.name);
       if (!hit) return { external: true };
       if (hit.external) return hit;
@@ -409,16 +522,23 @@ export function resolveRepo(files, { manifests = {} } = {}) {
       // `impl Trait for Type` hangs on the type's own definition when it is in this file.
       let from = ref.from;
       if (from < 0 && ref.kind === "implements" && ref.owner) from = ix.byName.get(path).get(ref.owner) ?? -1;
-      const kind = ref.kind === "call" || ref.kind === "new" ? "calls" : ref.kind === "use" ? "uses" : ref.kind;
-      if (!hit) {
+      // A variant of an enum is a use of the enum.
+      const kind = hit?.variant ? "uses" : ref.kind === "call" || ref.kind === "new" ? "calls" : ref.kind === "use" ? "uses" : ref.kind;
+      // Each place in the code and what was made of it, for grading against a compiler (tools/grade-links.mjs).
+      if (sites) {
+        const s = hit && !hit.external && !hit.local && hit.i !== undefined ? files.get(hit.path).symbols[hit.i] : null;
+        sites.push({ path, line: ref.line, off: ref.off, name: ref.name, kind, class: !hit ? "unknown" : hit.value ? "value" : s ? (hit.sure ?? "certain") : hit.local ? "local" : "external", ...(s ? { to: { path: hit.path, line: s.line, end: s.end } } : {}) });
+      }
+      if (!hit || hit.value) {
+        // A call that cannot be told is counted, never dropped; one of a value (a callback) is counted apart.
         if (kind !== "calls") continue;
-        counts.unknown += 1;
+        counts[hit ? "value" : "unknown"] += 1;
         if (from >= 0) unknown[from] += 1;
         else topUnknown += 1;
         continue;
       }
       if (hit.external || hit.local || hit.i === undefined) {
-        if (kind === "calls") counts[hit.local ? "local" : "external"] += 1;
+        if (kind === "calls") counts[hit.local ? "local" : hit.none ? "undefined_here" : "external"] += 1;
         continue;
       }
       if (hit.path === path && hit.i === from) continue;
