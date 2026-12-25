@@ -36,14 +36,15 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
 
 A feature of paid ODIN plans, off until your company's administrator turns it on in the ODIN console; you can turn it off for yourself
 there, or on one machine with `VILIHA_SHORTEN=off`. While it is on, a long output of a test run, a build, an install, a linter, git or
-a log that worked reaches the agent without the lines that say nothing. Errors, failures and warnings stay, the command itself is never
-changed, and a failed command is read whole.
+a log that worked reaches the agent without the lines that say nothing. A long search or listing has each repeated path written once,
+and past a set number of matches in one file the rest are counted and the file named. Errors, failures and warnings stay, the command
+itself is never changed, the text of a shown line is never changed, and a failed command is read whole.
 
 The rules of what to leave out are not in the plugin: ODIN gives them when asked, and only while the feature is on for you. When your plan
 ends, you sign out or ODIN cannot be reached, you get the full output.
 
 The command and its output never leave this machine. ODIN is sent counts only (the kind of command, the characters before and after, the
-lines left out), which the console shows. The full output is kept in `~/.config/viliha/outputs`, readable only by you: the last 50,
+lines left out) and, to show what share of command output was covered, totals of characters, which the console shows. The full output is kept in `~/.config/viliha/outputs`, readable only by you: the last 50,
 cleared after a day when the next one is kept. An output that holds a known kind of key is neither shortened nor kept.
 
 ## Environment variables (ODIN-947)
