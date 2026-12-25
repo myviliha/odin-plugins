@@ -101,3 +101,42 @@ test("lines the rules never leave out stay, drawn over or in a block; runs are f
   const folded = shorten(log, ["t1 ok", "t2 ok", "t3 ok", "t4 ok", "t5 ok", "t6 error", "t7 error"].join("\n"), rules);
   assert.deepEqual(folded, { text: "t1 ok\n[3 more]\nt5 ok\nt6 error\nt7 error", left: 3 });
 });
+
+const search = {
+  ...rules,
+  command: { ...rules.command, mask: "'[^']*'", skip: "^(?:cd\\s|head(?:\\s+-\\d+)?$)" },
+  kinds: [{ kind: "search", note: "were past three matches in one file", command: "^look(?:\\s|$)", group: { hit: "^([^\\s:]+\\.[a-z]+):(\\d+):(.*)$", path: "^[\\w.]+(?:/[\\w.]+)+$", cap: 3, more: "[ODIN: {n} more matches in {file}]", same: "wrote each repeated path once and left nothing out" } }],
+};
+const file = "src/a/very/long/folder/name/module.rs";
+const hits = (n, what = (i) => `  let x${i} = ${i};`) => Array.from({ length: n }, (_, i) => `${file}:${i + 1}:${what(i)}`).join("\n");
+
+test("a search keeps every line's text; past the cap the rest are counted and named, and a warning is never one of them", () => {
+  const [kind] = search.kinds;
+  const out = shorten(kind, `${hits(5)}\n${file}:9:// error here\nplain`, search);
+  assert.equal(out.text, `${file}:\n  1:  let x0 = 0;\n  2:  let x1 = 1;\n  3:  let x2 = 2;\n  9:// error here\nplain\n[ODIN: 2 more matches in ${file}]`);
+  assert.equal(out.left, 2);
+  assert.equal(shorten(kind, "src/x/one.rs\nsrc/x/two.rs\nsrc/x/six.rs", search).text, "src/x/\n  one.rs\n  two.rs\n  six.rs");
+  assert.deepEqual(shorten(kind, "nothing\nof the sort", search), { text: "nothing\nof the sort", left: 0, grouped: false });
+  assert.equal(kindOf("look 'a|b' src | head -40", search)?.kind, "search");
+  assert.equal(kindOf("look a src && print-file x", search), null);
+});
+
+test("a search with nothing cut says so, and what was covered is sent as totals", async () => {
+  const env = setup();
+  const s = server({ on: true, seen: true, rules: { ...search, kinds: [{ ...search.kinds[0], group: { ...search.kinds[0].group, cap: 1000 } }] } });
+  assert.equal(await answer(call("tiny"), { env, send: s.send }), null);
+  const stdout = hits(100);
+  const out = (await answer(call(stdout, { tool_input: { command: "look let" } }), { env, send: s.send })).hookSpecificOutput.updatedToolOutput.stdout;
+  assert.match(out, /\[ODIN wrote each repeated path once and left nothing out\. Full output: /);
+  assert.ok(out.includes("  100:  let x99 = 99;"));
+  assert.deepEqual(s.calls.at(-1), { path: "/v1/gate/shorten/seen", body: { outputs: 2, chars: stdout.length + 4, covered: stdout.length } });
+});
+
+test("while it is off nothing noted is carried over", async () => {
+  const env = setup();
+  await answer(call("tiny"), { env, send: server().send });
+  await answer(call(run), { env, send: server({ on: false }).send });
+  const s = server({ on: true, seen: true, rules });
+  await answer(call(run), { env, send: s.send });
+  assert.deepEqual(s.calls.at(-1).body, { outputs: 1, chars: run.length, covered: run.length });
+});
