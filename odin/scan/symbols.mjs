@@ -525,7 +525,7 @@ function jsTests({ t, to, r, v, is, id, skip, add, comments }) {
     const suite = word === "describe" || how === "describe";
     while (suites.length && suites.at(-1).to < i) suites.pop();
     const under = suites.map((s) => s.title);
-    const name = holdsSecret(title) ? "(title not sent)" : [...under, title].join(" > ").slice(0, 240);
+    const name = holdsSecret(title) ? "(title not sent)" : [...under, title].join(" > ").slice(0, 240) || "(untitled)";
     add(suite ? "suite" : "test", name, i, end, -1, { doc: docAbove(comments, t[i].line, jsDoc) });
     if (suite) suites.push({ to: end, title: name === "(title not sent)" ? name : title });
   }
