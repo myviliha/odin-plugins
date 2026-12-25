@@ -11,7 +11,7 @@ import { importsOf } from "../odin/scan/extract.mjs";
 import { classify, discoverRepos } from "../odin/scan/files.mjs";
 import { findingsFor } from "../odin/scan/health.mjs";
 import { parseArgs, run } from "../odin/scan/map.mjs";
-import { callsOf, endpointsOf, matchCall, nextRoute } from "../odin/scan/routes.mjs";
+import { callsOf, endpointsOf, matchCall, nextRoute, matchedCall } from "../odin/scan/routes.mjs";
 
 /** A git repository in a temp folder holding `files` ({ path: text }). */
 function project(files, name = "app", parent = mkdtempSync(join(tmpdir(), "odin-scan-"))) {
@@ -124,7 +124,7 @@ test("a repository scan: items with hashes and links, endpoints, screens, a call
     assert.ok(by["code:app/web/app/users/page.tsx"].links.some((l) => l.kind === "calls" && l.to === "code:app/route:GET /api/users"));
     assert.equal(by["code:app/route:GET /api/users"].kind, "endpoint");
     assert.equal(by["code:app/screen:/users"].kind, "screen");
-    assert.deepEqual(by["code:app/api/main.py"].links, [{ to: "code:app/api/db.py", kind: "imports" }]);
+    assert.deepEqual(by["code:app/api/main.py"].links, [{ to: "code:app/api/db.py", kind: "imports", sure: "certain" }]);
     assert.deepEqual(s.parts.map((x) => x.id).sort(), ["app", "app/api", "app/web"]);
     assert.ok(s.parts.filter((x) => x.parent).every((x) => x.parent === "app"));
     for (const i of s.items) assert.ok(!("text" in i), "structure only");
@@ -308,4 +308,14 @@ test("a root with two repositories scans both, names kept apart when folders sha
 test("arguments", () => {
   assert.deepEqual(parseArgs(["--project", "p", "--dry-run", "--json", "--root", "/r", "--depth", "2"]), { json: true, dry: true, depth: 2, project: "p", root: "/r" });
   assert.throws(() => parseArgs(["--nope"]));
+});
+
+test("a link says how sure it is (ODIN-1036): one exact match is inferred, a path's tail or several are guessed", () => {
+  const at = (method, path) => ({ method, path, id: `${method} ${path}` });
+  const ends = [at("GET", "/v1/users/:id"), at("POST", "/orders"), at("POST", "/orders"), at("GET", "/v1/shop/cart")];
+  const sure = (method, path) => matchedCall({ method, path }, ends);
+  assert.equal(sure("GET", "/v1/users/${id}").sure, "inferred");
+  assert.equal(sure("POST", "/orders").sure, "guessed", "two endpoints fit");
+  assert.deepEqual([sure("GET", "/shop/cart").sure, sure("GET", "/shop/cart").found.length], ["guessed", 1], "only its tail fits");
+  assert.equal(sure("GET", "/nothing/here").found.length, 0);
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The ODIN plugin's one hook (ODIN-61, D-33): each step of a Claude Code session (its start, a prompt, a tool used, files edited,
- * its end) is sent to ODIN's server as an event. Nothing is written on this machine but a session's own choice of company and project
+ * its end) is sent to ODIN's server as an event. Nothing is written on this machine but a session's own choice of company and project and ODIN's memory of its project (memory.mjs)
  * (below): no cache, no log. It never blocks
  * or breaks the session: two seconds at most, silent, and it always exits 0. Metadata by default: a prompt's text is sent so the
  * server can apply the company's setting, and the server drops it unless the company keeps prompts. Only company work is kept
@@ -25,6 +25,7 @@ import { pathToFileURL } from "node:url";
 import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
+import { afterSession } from "./memory.mjs";
 import { prune, record, scopeOf, sessionHeader } from "./session.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -115,6 +116,16 @@ export async function sendRead(event, { api = process.env.VILIHA_API ?? "https:/
   const base = api.replace(/\/+$/, "");
   try {
     const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
+    return { status: res.status, body: await res.json().catch(() => ({})) };
+  } catch {
+    return { status: 0, body: {} };
+  }
+}
+
+/** One request to ODIN with the conversation's and the session's ids; never throws. */
+async function postJson(path, body, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth, session = null, ms = 2000 }) {
+  try {
+    const res = await fetch(`${api.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(body), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -338,7 +349,7 @@ async function main() {
   // The token is read once (the Keychain can take a second each time).
   const auth = token();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
-  record(input);
+  const chosen = record(input);
   if (input.hook_event_name === "SessionStart") prune();
   const remote = remoteOf(input.cwd ?? process.cwd());
   // The machine and the hashes of the folder and its parents (never a path): a folder the person linked to a project on this machine
@@ -353,12 +364,20 @@ async function main() {
   }
   const event = toEvent(input, process.env.VILIHA_PROJECT || null, remote);
   if (!event) return;
+  // The conversation just entered an ODIN session: its project's memory is kept beside the event being sent (ODIN-1020).
+  const remembered = chosen?.odin_session
+    ? afterSession(chosen, input.transcript_path, (session) => {
+        const body = { project: process.env.VILIHA_PROJECT || null, remote, machine: scope.machine, folders: folders ? folders.split(",") : [] };
+        const conversation = conversationHeader()["Odin-Conversation"];
+        return relayed("/v1/gate/session", body, { auth, wait: true, ms: 2000, conversation, session, direct: () => postJson("/v1/gate/session", body, { auth, session }) });
+      }).catch(() => null)
+    : null;
   // Only the prompt's answer is read (ODIN's routing question, colleagues' updates); every other event is handed to the relay,
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
   const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
-  const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null);
+  const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null) ?? (await remembered);
   if (out) write(JSON.stringify(out));
 }
 

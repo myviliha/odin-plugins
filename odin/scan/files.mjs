@@ -8,6 +8,8 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 
 export const MAX_BYTES = 1_000_000;
+/** A source file may be larger and still be read: a long test file holds many of the tests the map is for (ODIN-1041). */
+export const MAX_CODE_BYTES = 4_000_000;
 
 const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
 const CONFIG = new Set([".json", ".yaml", ".yml", ".toml", ".env", ".ini", ".cfg"]);
@@ -62,7 +64,7 @@ export function readFact(repo, path) {
   try {
     const abs = join(repo, path);
     const st = lstatSync(abs);
-    if (!st.isFile() || st.size > MAX_BYTES) return null;
+    if (!st.isFile() || st.size > (classify(path) === "code" ? MAX_CODE_BYTES : MAX_BYTES)) return null;
     const buf = readFileSync(abs);
     if (buf.includes(0)) return null;
     return { size: st.size, mtime: st.mtime.toISOString(), hash: sha256(buf), text: buf.toString("utf8") };
