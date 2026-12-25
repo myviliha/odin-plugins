@@ -25,6 +25,9 @@ const fp = (...parts) => createHash("sha256").update(parts.join("|")).digest("he
 
 const entropyOk = (v) => /[A-Za-z]/.test(v) && /\d/.test(v) && !PLACEHOLDER.test(v) && new Set(v).size >= 8;
 
+/** True when a text holds a known kind of key: it is never sent (ODIN-1040). */
+export const holdsSecret = (text) => KEYS.some(([, re]) => re.test(text)) || entropyOk(text.match(NAMED)?.[1] ?? "");
+
 /**
  * Findings for one file. `test` marks a test or fixture path: secrets there are reported low. Docs are not scanned.
  * [{ check, severity, title, hint, fix, fingerprint }]
