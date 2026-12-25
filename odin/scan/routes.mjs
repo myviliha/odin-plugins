@@ -87,16 +87,20 @@ export function callsOf(path, text) {
 }
 
 /** Endpoints a call can mean: same method (or an ALL endpoint) and the same segments; else one path's tail equal to the other, when the shorter has 2+ segments (a prefix such as /v1 or a base URL). */
-export function matchCall(call, endpoints) {
+export const matchCall = (call, endpoints) => matchedCall(call, endpoints).found;
+
+/** The same, with how sure it is: inferred for one exact match, guessed for a path's tail or several. */
+export function matchedCall(call, endpoints) {
   const cs = segments(call.path);
   const sameMethod = endpoints.filter((e) => e.method === call.method || e.method === "ALL");
   const exact = sameMethod.filter((e) => eq(segments(e.path), cs));
-  if (exact.length) return exact;
-  return sameMethod.filter((e) => {
+  if (exact.length) return { found: exact, sure: exact.length === 1 ? "inferred" : "guessed" };
+  const found = sameMethod.filter((e) => {
     const es = segments(e.path);
     const [short, long] = es.length < cs.length ? [es, cs] : [cs, es];
     return short.length >= 2 && short.length < long.length && eq(short, long.slice(long.length - short.length));
   });
+  return { found, sure: "guessed" };
 }
 
 const eq = (a, b) => a.length === b.length && a.every((s, i) => s === b[i] || s === ":" || b[i] === ":");

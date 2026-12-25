@@ -3,12 +3,16 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
-import { callsOf, endpointsOf, matchCall, screenOf, screensInCode } from "./routes.mjs";
+import { callsOf, endpointsOf, matchedCall, screenOf, screensInCode } from "./routes.mjs";
 
 export const CHUNK = 5000;
 /** ODIN's gateway takes 1 MiB a request (ODIN_GATEWAY_MAX_BODY); this stays under it. */
 export const MAX_BYTES = 900 * 1024;
 
+/**
+ * Every link says how sure it is (ODIN-1036). certain: an import that names one file, and what a file holds. inferred: a Go import, which
+ * names a folder, and a call whose method and path match one endpoint. guessed: a call that fits by its path's end, or several endpoints.
+ */
 /** Scan one repository: { parts, items }. `name` is the repo's id segment. */
 export function scanRepo(repo, name = basename(repo), { list = listFiles, read = readFact } = {}) {
   const paths = list(repo).filter((p) => classify(p));
@@ -33,13 +37,13 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
     const kind = classify(p);
     const test = isTestPath(p);
     const links = [];
-    if (kind === "code") for (const t of importsOf(p, f.text, fileSet, goMod)) if (facts.has(t)) links.push({ to: idOf(t), kind: "imports" });
+    if (kind === "code") for (const t of importsOf(p, f.text, fileSet, goMod)) if (facts.has(t)) links.push({ to: idOf(t), kind: "imports", sure: p.endsWith(".go") ? "inferred" : "certain" });
     items.set(idOf(p), { id: idOf(p), kind, title: p, path: p, size: f.size, hash: f.hash, modified_at: f.mtime, part: partOf(p), links, findings: findingsFor(p, f.text, { kind, test }) });
     if (kind !== "code" || test) continue;
     for (const screen of new Set([screenOf(p), ...screensInCode(p, f.text)].filter(Boolean))) {
       const sid = `code:${name}/screen:${screen}`;
       if (!items.has(sid)) items.set(sid, { id: sid, kind: "screen", title: screen, path: p, size: 0, hash: sha256(`screen ${screen} ${p}`), part: partOf(p), links: [], findings: [] });
-      if (!links.some((l) => l.to === sid)) links.push({ to: sid, kind: "contains" });
+      if (!links.some((l) => l.to === sid)) links.push({ to: sid, kind: "contains", sure: "certain" });
     }
     for (const e of endpointsOf(p, f.text)) {
       const eid = `code:${name}/route:${e.method} ${e.path}`;
@@ -47,14 +51,21 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
         items.set(eid, { id: eid, kind: "endpoint", title: `${e.method} ${e.path}`, path: p, size: 0, hash: sha256(`route ${e.method} ${e.path} ${p}`), part: partOf(p), links: [], findings: [] });
         endpoints.push({ ...e, id: eid });
       }
-      if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains" });
+      if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains", sure: "certain" });
     }
     fileEndpoints.set(p, true);
   }
   for (const [p, f] of facts) {
     if (classify(p) !== "code" || isTestPath(p)) continue;
     const item = items.get(idOf(p));
-    for (const c of callsOf(p, f.text)) for (const e of matchCall(c, endpoints)) if (!item.links.some((l) => l.to === e.id && l.kind === "calls")) item.links.push({ to: e.id, kind: "calls" });
+    for (const c of callsOf(p, f.text)) {
+      const { sure, found } = matchedCall(c, endpoints);
+      for (const e of found) {
+        const known = item.links.find((l) => l.to === e.id && l.kind === "calls");
+        if (!known) item.links.push({ to: e.id, kind: "calls", sure });
+        else if (sure === "inferred") known.sure = sure;
+      }
+    }
   }
   return { parts, items: [...items.values()] };
 }
