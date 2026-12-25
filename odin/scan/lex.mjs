@@ -104,7 +104,7 @@ export function tokens(text, lang) {
     if (lang === "rust") {
       const raw = /(?:b|c)?r(#*)"/y;
       raw.lastIndex = i;
-      const r = raw.exec(text);
+      const r = text.match(raw);
       if (r) {
         const close = `"${r[1]}`;
         const from = i + r[0].length;
@@ -123,14 +123,14 @@ export function tokens(text, lang) {
         // 'a' is a character; 'a without a closing quote is a lifetime.
         const m = /'(?:\\(?:u\{[^}]*\}|x..|.)|[^\\'\n])'/uy;
         m.lastIndex = i;
-        const ch = m.exec(text);
+        const ch = text.match(m);
         if (ch) {
           push("str", "", i, i + ch[0].length);
           i += ch[0].length;
         } else {
           i += 1;
           ID.lastIndex = i;
-          const life = ID.exec(text);
+          const life = text.match(ID);
           if (life) i += life[0].length;
         }
         continue;
@@ -163,7 +163,7 @@ export function tokens(text, lang) {
             push("str", "", i, k + 1);
             i = k + 1;
             ID.lastIndex = i;
-            const flags = ID.exec(text);
+            const flags = text.match(ID);
             if (flags) i += flags[0].length;
             continue;
           }
@@ -171,7 +171,7 @@ export function tokens(text, lang) {
       }
     }
     ID.lastIndex = i;
-    const id = ID.exec(text);
+    const id = text.match(ID);
     if (id) {
       push("id", id[0], i, i + id[0].length);
       i += id[0].length;
@@ -180,7 +180,7 @@ export function tokens(text, lang) {
     if (c >= "0" && c <= "9") {
       // `0..n` is a range, not a number with dots.
       NUM.lastIndex = i;
-      let v = NUM.exec(text)[0];
+      let v = text.match(NUM)[0];
       const dots = v.indexOf("..");
       if (dots > 0) v = v.slice(0, dots);
       push("num", v, i, i + v.length);
