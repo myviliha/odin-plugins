@@ -89,7 +89,7 @@ export function kindsOf(words) {
     ["test", /\b(test|tests|spec|e2e|vitest|jest|pytest|playwright|cargo (t|test|nextest)|go test)\b/],
     ["lint", /\b(lint|clippy|eslint|typecheck|tsc|fmt|format|audit|scan|semgrep)\b/],
     ["build", /\b(build|compile|cargo b|docker build|package)\b/],
-    ["deploy", /\b(deploy|release|publish|rollout|helm upgrade|kubectl apply|wrangler|vercel)\b/],
+    ["deploy", /(?<![\w./-])(deploy|release|publish|rollout|helm upgrade|kubectl apply|wrangler|vercel)(?![\w./-])/],
     ["rollback", /\b(roll[- ]?back|rollout undo|helm rollback|revert[- ]release)\b/],
   ]
     .filter(([, re]) => re.test(s))
