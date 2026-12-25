@@ -109,6 +109,7 @@ function tasks(language, repo, with_, kind, out, skip) {
   const chosen = [];
   for (const c of candidates) {
     if (chosen.length === PER_REPOSITORY) break;
+    if (skip.includes(c.path)) continue;
     const found = rust ? rust.filter((d) => d.path === c.path && d.line >= c.s.line && d.line <= c.s.end && holder(symbols.get(c.path), d.line) === c.s).sort((a, b) => a.line - b.line)[0]?.refs ?? [] : tsRefs(c.path, c.s);
     const callers = new Set();
     let skipped = false;
