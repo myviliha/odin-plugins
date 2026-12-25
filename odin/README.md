@@ -22,8 +22,12 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
   recorded; anything else on this machine is not. `VILIHA_RECORD=off` pauses recording.
 - **The watch:** after each action it checks whether a file was emptied or a tracked file lost nearly all its lines, and reports
   that as a miss (paths and line counts, never content); ODIN alerts your administrators and learns a gate rule from it.
-- **Recording:** the hooks send each step (session start, prompt, tool, edited file, finish) to ODIN. Nothing is written locally.
+- **Recording:** the hooks send each step (session start, prompt, tool, edited file, finish) to ODIN.
   A prompt's text is kept only if your company turns that on; otherwise only its length.
+- **Memory:** in Claude Code, ODIN keeps one file of its own in Claude's memory for the folder
+  (`~/.claude/projects/<folder>/memory/odin.md`): how you work, the project's rules and where things are, so a session starts at once.
+  Only your account on this computer can read it. It holds one project and no credential, is replaced at each session's start and
+  removed when you no longer reach the project. Your agent's own notes are never touched. `VILIHA_MEMORY=off` keeps none.
 - **Token for the hooks:** a personal token (Settings, API tokens, Create personal token: read-only, acting as you) in
   `VILIHA_TOKEN`, or on macOS in the Keychain:
   `security add-generic-password -s viliha -a token -w "$(pbpaste)"`. Optional: `VILIHA_PROJECT` names the project.

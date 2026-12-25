@@ -11,7 +11,7 @@
  * once the server has said the company's agents are stopped, the hook keeps a small latch file (latch.mjs: the reason and when,
  * never a secret) and refuses every call that acts until a fresh answer from the server says they run again, even if the server
  * cannot be reached. A company can also choose that calls that act are refused whenever ODIN cannot be asked (ODIN-1016), which is kept
- * in the same file. Otherwise nothing is written on this machine, and this file writes nothing itself. Standard library only.
+ * in the same file. At a session's start ODIN's memory of the project is kept in the person's own Claude Code memory (memory.mjs, ODIN-1020). Nothing else is written on this machine, and this file writes nothing itself. Standard library only.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -26,6 +26,7 @@ import { relayed } from "./relay.mjs";
 import { scopeOf, sessionHeader } from "./session.mjs";
 import { token } from "./stream.mjs";
 import { conversationHeader } from "./conversation.mjs";
+import { forget, startText } from "./memory.mjs";
 
 /** The tool input the gate needs: what runs and where, without content (an edit's text, a file's body). */
 export function slim(input = {}, tool = "") {
@@ -276,6 +277,8 @@ export async function answer(input, { env = process.env, place = where, send = p
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
     const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env) }, own.odin_session);
     if (r.status !== 200) {
+      // The person's sign-in no longer holds: what ODIN kept for them here goes (ODIN-1020).
+      if (r.status === 401 || r.status === 403) forget(input.transcript_path);
       const stopped = binding(latch.read());
       if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
       if (refuses(latch.read())) return { systemMessage: notChecked(r.status) };
@@ -283,7 +286,7 @@ export async function answer(input, { env = process.env, place = where, send = p
     }
     // Setup not finished (ODIN-136): the person sees it too, at every session's start until it is done or snoozed.
     const notice = r.body.notice?.say;
-    return { ...(notice ? { systemMessage: notice } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: r.body.context } };
+    return { ...(notice ? { systemMessage: notice } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: startText(r.body, input.transcript_path, env) } };
   }
   if (input.hook_event_name !== "PreToolUse") return null;
   if (LOCAL_READS.has(input.tool_name)) return null;
