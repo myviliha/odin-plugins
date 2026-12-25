@@ -22,7 +22,7 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
   recorded; anything else on this machine is not. `VILIHA_RECORD=off` pauses recording.
 - **The watch:** after each action it checks whether a file was emptied or a tracked file lost nearly all its lines, and reports
   that as a miss (paths and line counts, never content); ODIN alerts your administrators and learns a gate rule from it.
-- **Recording:** the hooks send each step (session start, prompt, tool, edited file, finish) to ODIN.
+- **Recording:** the hooks send each step (session start, prompt, tool, edited file, finish) to ODIN. Shorter output, below, is off until your company turns it on.
   A prompt's text is kept only if your company turns that on; otherwise only its length.
 - **Memory:** in Claude Code, ODIN keeps one file of its own in Claude's memory for the folder
   (`~/.claude/projects/<folder>/memory/odin.md`): how you work, the project's rules and where things are, so a session starts at once.
@@ -31,6 +31,20 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
 - **Token for the hooks:** a personal token (Settings, API tokens, Create personal token: read-only, acting as you) in
   `VILIHA_TOKEN`, or on macOS in the Keychain:
   `security add-generic-password -s viliha -a token -w "$(pbpaste)"`. Optional: `VILIHA_PROJECT` names the project.
+
+## Shorter command output (ODIN-125, ODIN-1047)
+
+A feature of paid ODIN plans, off until your company's administrator turns it on in the ODIN console; you can turn it off for yourself
+there, or on one machine with `VILIHA_SHORTEN=off`. While it is on, a long output of a test run, a build, an install, a linter, git or
+a log that worked reaches the agent without the lines that say nothing. Errors, failures and warnings stay, the command itself is never
+changed, and a failed command is read whole.
+
+The rules of what to leave out are not in the plugin: ODIN gives them when asked, and only while the feature is on for you. When your plan
+ends, you sign out or ODIN cannot be reached, you get the full output.
+
+The command and its output never leave this machine. ODIN is sent counts only (the kind of command, the characters before and after, the
+lines left out), which the console shows. The full output is kept in `~/.config/viliha/outputs`, readable only by you: the last 50,
+cleared after a day when the next one is kept. An output that holds a known kind of key is neither shortened nor kept.
 
 ## Environment variables (ODIN-947)
 

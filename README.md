@@ -68,8 +68,8 @@ every agent that shows a server's prompts offers them; Claude Code also has them
 ## What ODIN does in Claude Code
 
 - **The gate:** before each tool call it asks ODIN whether the action may run; a refusal names what to read first.
-- **The record:** each step of a session is sent to ODIN for your team; nothing is written on your machine, and a prompt's text is
-  kept only if your company turns that on.
+- **The record:** each step of a session is sent to ODIN for your team; nothing is written on your machine unless you turn on shorter command
+  output ([details](odin/README.md)), and a prompt's text is kept only if your company turns that on.
 - **The watch:** a file emptied or a tracked file cut to almost nothing is reported as a miss (paths and line counts, never content).
 
 Only work in a repository of one of your company's projects is recorded. `VILIHA_RECORD=off` pauses recording. The plugin's
