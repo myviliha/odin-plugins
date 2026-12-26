@@ -27,6 +27,7 @@ import { relayed } from "./relay.mjs";
 import { carrying } from "./carry.mjs";
 import { scopeOf, sessionHeader, write } from "./session.mjs";
 import { token } from "./stream.mjs";
+import { algorithmSigns } from "./algorithms.mjs";
 import { conversationHeader } from "./conversation.mjs";
 import { forget, startText } from "./memory.mjs";
 
@@ -60,7 +61,9 @@ export function changed(input, read, exists = existsSync) {
   const fresh = typeof file === "string" && file && !exists(dirname(file));
   // ODIN-930: a role the edit writes by hand, for ODIN to hold where the design system ships the component.
   const roles = input.hook_event_name === "PreToolUse" ? handRolled(input.tool_name, input.tool_input ?? {}, read) : null;
-  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(fresh ? { new_folder: true } : {}) };
+  // ODIN-1066: the names of the clear signs of an algorithm in the new code; the code itself is never sent.
+  const signs = input.hook_event_name === "PreToolUse" ? algorithmSigns(input.tool_name, input.tool_input ?? {}) : null;
+  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {

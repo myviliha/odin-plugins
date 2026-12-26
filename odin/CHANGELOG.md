@@ -9,6 +9,9 @@
 - When the context window is full, ODIN saves where the work stands before Claude Code compacts it, and gives it back whole after
   (ODIN-1031): the goal, the work in flight, what was decided, what waits, the next step and what to avoid. When ODIN cannot be reached
   the compaction goes on, and your agent tells you that the state was not saved.
+- ODIN starts to learn when an agent writes a slow or needless algorithm (ODIN-1066), such as a loop inside a loop over other data or a
+  sort written by hand. For now it only watches: nothing is said and no edit waits. The plugin looks at the edit on this machine and
+  sends the name of what it saw, never the code.
 
 ## 0.7.40 (2026-12-26)
 
