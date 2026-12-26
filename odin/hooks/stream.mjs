@@ -22,7 +22,9 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { agentOf } from "./agents/index.mjs";
 import { conversationHeader } from "./conversation.mjs";
+import { DEFAULT_AGENT, received, rendered } from "./hook.mjs";
 import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
 import { afterSession } from "./memory.mjs";
@@ -30,33 +32,29 @@ import { answered, asking, prune, record, scopeOf, sessionHeader, stamp } from "
 import { answers, listed, shownAtStop } from "./worklist.mjs";
 import { lastContextLine, linesBack } from "./transcript.mjs";
 
-const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
-
-/** The event for one hook's input, or null when the hook is not one this plugin records. */
-export function toEvent(input, project = process.env.VILIHA_PROJECT || null, remote = null) {
-  const base = { source: "claude-code", session: input.session_id ?? null, project, remote };
-  switch (input.hook_event_name) {
-    case "SessionStart":
-      return { ...base, kind: "session_start", summary: `session started (${input.source ?? "startup"}) in ${basename(input.cwd ?? "")}`, detail: { folder: basename(input.cwd ?? "") } };
-    case "UserPromptSubmit": {
-      const prompt = String(input.prompt ?? "");
+/** The event for one action, or null when it is not one this plugin records. */
+export function toEvent(action, project = process.env.VILIHA_PROJECT || null, remote = null) {
+  if (!action) return null;
+  const base = { source: action.agent, session: action.session, project, remote };
+  switch (action.kind) {
+    case "session-start":
+      return { ...base, kind: "session_start", summary: `session started (${action.began ?? "startup"}) in ${basename(action.cwd ?? "")}`, detail: { folder: basename(action.cwd ?? "") } };
+    case "prompt": {
+      const prompt = String(action.prompt ?? "");
       return { ...base, kind: "prompt", summary: `prompt of ${prompt.length} characters`, text: prompt, detail: { length: prompt.length } };
     }
-    case "PostToolUse":
-    case "PostToolUseFailure": {
+    case "after-action": {
       // The tool's id and whether it worked link the gate's decision to its outcome (ODIN-436); nothing of the result is sent.
-      const tool = String(input.tool_name ?? "tool");
-      const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? null;
-      const r = input.tool_response;
-      const ok = input.hook_event_name === "PostToolUse" && !(r && typeof r === "object" && (r.is_error === true || r.interrupted === true));
-      const link = { tool_use_id: input.tool_use_id ?? null, ok };
-      if (EDITS.has(tool)) return { ...base, kind: "edit", summary: `${tool} ${file ? basename(file) : ""}`.trim(), detail: { tool, file: file ? basename(file) : null, ...link } };
+      const tool = String(action.tool_name ?? "tool");
+      const file = action.tool_input?.file_path ?? action.tool_input?.notebook_path ?? null;
+      const link = { tool_use_id: action.call, ok: action.ok };
+      if (action.tool === "edit") return { ...base, kind: "edit", summary: `${tool} ${file ? basename(file) : ""}`.trim(), detail: { tool, file: file ? basename(file) : null, ...link } };
       return { ...base, kind: "tool", summary: tool, detail: { tool, ...link } };
     }
-    case "Stop": {
+    case "stop": {
       // What the agent concluded (ODIN-340), so the next session continues from it; the server keeps the text only when the company
       // keeps prompts, like a prompt's.
-      const said = input.transcript_path ? lastAnswer(input.transcript_path) : null;
+      const said = action.transcript ? lastAnswer(action.transcript, { entry: agentOf(action.agent)?.entry }) : null;
       return { ...base, kind: "finish", summary: "session turn finished", ...(said ? { text: said } : {}), detail: {} };
     }
     default:
@@ -202,20 +200,18 @@ export function took(ms) {
   return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }
 
-/** A transcript's lines, the newest first; `read` gives the whole text instead (the tests). */
-function newestFirst(path, read) {
-  return read ? read(path).split("\n").filter((l) => l.trim()).reverse() : linesBack(path);
+/** A conversation's entries in ODIN's own words, the newest first; `read` gives the whole text instead (the tests). */
+function* newestFirst(path, { entry = agentOf(DEFAULT_AGENT).entry, read } = {}) {
+  for (const line of read ? read(path).split("\n").filter((l) => l.trim()).reverse() : linesBack(path)) {
+    const e = entry(JSON.parse(line));
+    if (e) yield e;
+  }
 }
 
 /** When the person's last prompt was sent, read from the session transcript (read only: nothing is kept here); null if unreadable. */
-export function turnStart(transcriptPath, read) {
+export function turnStart(transcriptPath, opts) {
   try {
-    for (const text of newestFirst(transcriptPath, read)) {
-      const e = JSON.parse(text);
-      const c = e?.message?.content;
-      const typed = typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text"));
-      if (e?.type === "user" && !e.isMeta && typed && e.timestamp) return new Date(e.timestamp);
-    }
+    for (const e of newestFirst(transcriptPath, opts)) if (e.who === "person" && e.at) return new Date(e.at);
   } catch {
     // no transcript to read
   }
@@ -223,30 +219,23 @@ export function turnStart(transcriptPath, read) {
 }
 
 /** The agent's last answer in the session transcript, at most 2,000 characters (read only); null if unreadable (ODIN-340). */
-export function lastAnswer(transcriptPath, read, max = 2000) {
+export function lastAnswer(transcriptPath, { max = 2000, ...opts } = {}) {
   try {
-    for (const text of newestFirst(transcriptPath, read)) {
-      const e = JSON.parse(text);
-      if (e?.type !== "assistant") continue;
-      const c = e?.message?.content;
-      const t = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "";
-      if (t.trim()) return t.trim().slice(0, max);
-    }
+    for (const e of newestFirst(transcriptPath, opts)) if (e.who === "agent" && e.text.trim()) return e.text.trim().slice(0, max);
   } catch {
     // no transcript to read
   }
   return null;
 }
 
-/** What the Stop hook tells the person: how long the turn took, shown by Claude Code beside the reply. Null when it cannot be told. */
-export function stopOut(hook, started, now = new Date()) {
-  if (hook !== "Stop" || !(started instanceof Date) || Number.isNaN(started.getTime())) return null;
-  return { systemMessage: `ODIN · took ${took(now - started)}` };
+/** What the person is told when a turn ends: how long it took, shown beside the reply. Null when it cannot be told. */
+export function stopOut(started, now = new Date()) {
+  if (!(started instanceof Date) || Number.isNaN(started.getTime())) return null;
+  return `ODIN · took ${took(now - started)}`;
 }
 
 /** ODIN's routing question (D-76) for the agent to ask the person, as the prompt hook's added context; null when there is none. */
-export function askOut(hook, body, reply = null) {
-  if (hook !== "UserPromptSubmit") return null;
+export function askOut(body, reply = null) {
   const ask = body?.ask;
   const parts = [];
   // Who and where, and when this prompt was sent (ODIN-197). The time a turn took is measured and shown by the Stop hook, so the agent
@@ -267,8 +256,7 @@ export function askOut(hook, body, reply = null) {
   if (typeof body?.say === "string" && body.say) parts.push(body.say);
   // What colleagues noted or handed over since this person's last turn (ODIN-137).
   if (typeof body?.updates === "string" && body.updates) parts.push(body.updates);
-  if (!parts.length) return null;
-  return { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } };
+  return parts.length ? parts.join("\n\n") : null;
 }
 
 /**
@@ -276,34 +264,31 @@ export function askOut(hook, body, reply = null) {
  * released, and never called odin_update_working_state. Read from the transcript since the person's last prompt (read only).
  */
 const WORK = /\bgit\s+(commit|push|merge)\b|\bglab\s+mr\s+(create|merge)\b|\bgh\s+pr\s+(create|merge)\b/;
+/** A command that commits, pushes, merges or opens a merge request. */
+const movesWork = (c) => c?.tool === "command" && WORK.test(String(c.tool_input?.command ?? ""));
 
 /** What this turn did since the person's last prompt: whether it changed the work, and whether it kept the working state. */
-function turnWork(transcriptPath, read) {
+function turnWork(transcriptPath, opts) {
   let changed = false;
   let kept = false;
   let edits = 0;
-  for (const text of newestFirst(transcriptPath, read)) {
-    const e = JSON.parse(text);
-    const c = e?.message?.content;
-    if (e?.type === "user" && !e.isMeta && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text")))) break;
-    if (e?.type !== "assistant" || !Array.isArray(c)) continue;
-    for (const b of c) {
-      if (b?.type !== "tool_use") continue;
-      const name = String(b.name ?? "");
-      if (name.endsWith("odin_update_working_state")) kept = true;
-      if (EDITS.has(name)) {
+  for (const e of newestFirst(transcriptPath, opts)) {
+    if (e.who === "person") break;
+    for (const c of e.calls) {
+      if (c.tool_name.endsWith("odin_update_working_state")) kept = true;
+      if (c.tool === "edit") {
         changed = true;
         edits += 1;
       }
-      if (name === "Bash" && WORK.test(String(b.input?.command ?? ""))) changed = true;
+      if (movesWork(c)) changed = true;
     }
   }
   return { changed, kept, edits };
 }
 
-export function stateOwed(transcriptPath, read) {
+export function stateOwed(transcriptPath, opts) {
   try {
-    const { changed, kept } = turnWork(transcriptPath, read);
+    const { changed, kept } = turnWork(transcriptPath, opts);
     return changed && !kept;
   } catch {
     return false;
@@ -314,23 +299,17 @@ export function stateOwed(transcriptPath, read) {
  * Right after the turn's first file edit, or a commit, push, merge or merge request, while the agent is still working, remind it to keep the working state: said here,
  * in the turn, it is a line of context; left to the Stop hook it ends the turn with "Stop hook reported a problem" (Suman 2026-12-16).
  */
-export function workOut(hook, input, kept, edits = 1) {
-  if (hook !== "PostToolUse" || kept) return null;
+export function workOut(action, kept, edits = 1) {
+  if (action?.kind !== "after-action" || action.failed || kept) return null;
   // ODIN-990: an edit is said once, at the first; a later one would repeat the same line.
-  const edited = EDITS.has(input?.tool_name) && edits <= 1;
-  if (!edited && !(input?.tool_name === "Bash" && WORK.test(String(input?.tool_input?.command ?? "")))) return null;
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PostToolUse",
-      additionalContext: "ODIN: that changed the work. Call odin_update_working_state now with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking; then carry on.",
-    },
-  };
+  if (!(action.tool === "edit" && edits <= 1) && !movesWork(action)) return null;
+  return "ODIN: that changed the work. Call odin_update_working_state now with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking; then carry on.";
 }
 
-/** The Stop hook's answer when the working state is owed: the turn continues once, to update it (never twice in a row). */
-export function stateOut(hook, owed, again) {
-  if (hook !== "Stop" || !owed || again) return null;
-  return { decision: "block", reason: "ODIN: this turn changed the work. Before finishing, call odin_update_working_state with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking. Then finish." };
+/** Why the turn may not end yet, when the working state is owed: it continues once, to update it (never twice in a row). */
+export function stateOut(owed, again) {
+  if (!owed || again) return null;
+  return "ODIN: this turn changed the work. Before finishing, call odin_update_working_state with the sections that moved (in_flight, decided, waiting, next_step, how_to, avoid), so the next session in any agent continues without rethinking. Then finish.";
 }
 
 /**
@@ -341,10 +320,10 @@ export function stateOut(hook, owed, again) {
  */
 export const HELPER_KEEPS = "This is a helper agent's conversation: keep in the summary, word for word, the whole task it was given, its limits, and what it must hand back; then what is done and what is left.";
 export const NOT_SAVED = "ODIN could not save where the work stands before this compaction. Keep in the summary: the goal, the work in progress, what was decided, the person's requests and corrections in their own words, what was checked, what waits for the person, and the next step. Tell the person in one line that ODIN did not save the state. Never write a credential in it.";
-export async function compactOut(input, { session, project = null, send }) {
-  if (input.agent_id) return HELPER_KEEPS;
+export async function compactOut(action, { session, project = null, send }) {
+  if (action.helper) return HELPER_KEEPS;
   if (!session) return null;
-  const r = await send("/v1/gate/compaction", { session: input.session_id ?? null, project });
+  const r = await send("/v1/gate/compaction", { session: action.session, project });
   if (r.status !== 200) return NOT_SAVED;
   return typeof r.body?.say === "string" && r.body.say ? r.body.say : null;
 }
@@ -365,9 +344,8 @@ export function write(text, out = (t) => process.stdout.write(t)) {
   return true;
 }
 /** What the prompt hears if the budget runs out before ODIN answers. */
-export function lateOut(hook, sent, last = null) {
-  const out = askOut(hook, {}, replyOf({ line: null, answered: false }, last, sent));
-  return out ? JSON.stringify(out) : null;
+export function lateOut(sent, last = null) {
+  return askOut({}, replyOf({ line: null, answered: false }, last, sent));
 }
 export function deadline(ms = BUDGET_MS, end = () => (write(late), process.exit(0))) {
   const t = setTimeout(end, ms);
@@ -375,76 +353,74 @@ export function deadline(ms = BUDGET_MS, end = () => (write(late), process.exit(
   return t;
 }
 
-async function main() {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
-  let input = {};
-  try {
-    input = JSON.parse(raw || "{}");
-  } catch {
-    return;
-  }
+async function main(agent = DEFAULT_AGENT) {
+  const got = await received(agent);
+  if (!got) return;
+  const { adapter, action } = got;
+  const { entry } = adapter;
+  const recording = process.env.VILIHA_RECORD !== "off";
+  const [prompt, stop] = [action.kind === "prompt", action.kind === "stop"];
+  const text = (verdict) => rendered(adapter, verdict, action);
+  const tell = (context) => (context ? text({ decision: "allow", context }) : null);
   const conversation = conversationHeader()["Odin-Conversation"];
-  if (input.hook_event_name === "PreCompact") {
-    if (process.env.VILIHA_RECORD === "off") return;
-    const { odin_session: session, project } = scopeOf(input.session_id);
-    if (session && !input.agent_id) late = NOT_SAVED;
-    write(await compactOut(input, { session, project: project ?? process.env.VILIHA_PROJECT ?? null, send: (path, body) => postJson(path, body, { auth: token(), session }) }));
+  if (action.kind === "before-compaction") {
+    if (!recording) return;
+    const { odin_session: session, project } = scopeOf(action.session);
+    if (session && !action.helper) late = tell(NOT_SAVED);
+    write(tell(await compactOut(action, { session, project: project ?? process.env.VILIHA_PROJECT ?? null, send: (path, body) => postJson(path, body, { auth: token(), session }) })));
     return;
   }
-  if (input.hook_event_name === "UserPromptSubmit") stamp(input.session_id, conversation);
+  if (prompt) stamp(action.session, conversation);
   // The time a turn took, said to the person when it ends: told even when recording is off, since nothing is sent for it.
-  const done = stopOut(input.hook_event_name, input.transcript_path ? turnStart(input.transcript_path) : null);
+  const done = stop && action.transcript ? stopOut(turnStart(action.transcript, { entry })) : null;
   // The working state is kept before a turn that changed the work ends (ODIN-343), unless recording is off.
-  const owed = process.env.VILIHA_RECORD !== "off" && input.hook_event_name === "Stop" && input.transcript_path ? stateOwed(input.transcript_path) : false;
-  const hold = stateOut(input.hook_event_name, owed, input.stop_hook_active === true);
+  const hold = stateOut(stop && recording && action.transcript ? stateOwed(action.transcript, { entry }) : false, action.again);
   let remind = null;
-  if (process.env.VILIHA_RECORD !== "off" && input.hook_event_name === "PostToolUse" && input.transcript_path) {
+  if (recording && action.kind === "after-action" && action.transcript) {
     try {
-      const turn = turnWork(input.transcript_path);
-      remind = workOut(input.hook_event_name, input, turn.kept, turn.edits);
+      const turn = turnWork(action.transcript, { entry });
+      remind = workOut(action, turn.kept, turn.edits);
     } catch {
       remind = null;
     }
   }
   // A list of work waiting for the person's yes is the last thing they read of the turn (ODIN-1061), so not while the turn goes on.
-  listed(input);
-  const shown = input.hook_event_name === "Stop" && !hold ? shownAtStop(input.session_id, { heard: process.env.VILIHA_RECORD !== "off" }) : null;
-  const ended = shown ? { systemMessage: [done?.systemMessage, shown].filter(Boolean).join("\n") } : done;
-  if (ended || hold || remind) write(JSON.stringify({ ...(ended ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
-  const prompt = input.hook_event_name === "UserPromptSubmit";
+  listed(action);
+  const shown = stop && !hold ? shownAtStop(action.session, { heard: recording }) : null;
+  const notice = [done, shown].filter(Boolean).join("\n") || undefined;
+  if (hold) write(text({ decision: "deny", reason: hold, notice }));
+  else if (notice || remind) write(text({ decision: "allow", notice, context: remind ?? undefined }));
   const now = clock();
   // This session's last line, for when ODIN does not answer in time (ODIN-1070): read before anything that can be slow.
-  const last = prompt ? lastContextLine(input.transcript_path, scopeOf(input.session_id).odin_session, now.text) : null;
-  if (prompt) late = lateOut(input.hook_event_name, now.text, last);
+  const last = prompt ? lastContextLine(action.transcript, scopeOf(action.session).odin_session, now.text, entry) : null;
+  if (prompt) late = tell(lateOut(now.text, last));
   // The token is read once (the Keychain can take a second each time).
   const auth = token();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
-  const chosen = record(input, { conversation });
-  if (input.hook_event_name === "SessionStart") prune();
-  const remote = remoteOf(input.cwd ?? process.cwd());
+  const chosen = record(action, { conversation });
+  if (action.kind === "session-start") prune();
+  const remote = remoteOf(action.cwd ?? process.cwd());
   // The machine and the hashes of the folder and its parents (never a path): a folder the person linked to a project on this machine
   // is found from them (folder links per machine).
-  const folders = folderHashes(input.cwd ?? process.cwd()).join(",");
-  const scope = { ...scopeOf(input.session_id), session: input.session_id, remote, machine: folders ? machineId() : null, folders };
+  const folders = folderHashes(action.cwd ?? process.cwd()).join(",");
+  const scope = { ...scopeOf(action.session), session: action.session, remote, machine: folders ? machineId() : null, folders };
   // Whether the last prompt's answer never arrived (the hook ran out of time, ODIN was away): what it said is then told again.
-  const lost = prompt && Boolean(auth) && asking(input.session_id);
-  if (process.env.VILIHA_RECORD === "off") {
+  const lost = prompt && Boolean(auth) && asking(action.session);
+  if (!recording) {
     // Recording paused: the prompt still hears who and where it is.
     const here = prompt ? await readContext({ auth, offset: now.offset, scope, lost }) : null;
-    const out = prompt ? askOut(input.hook_event_name, {}, replyOf(here, last, now.text)) : null;
-    if (out) write(JSON.stringify(out));
-    if (here?.line) answered(input.session_id);
+    if (prompt) write(tell(askOut({}, replyOf(here, last, now.text))));
+    if (here?.line) answered(action.session);
     return;
   }
-  const event = toEvent(input, process.env.VILIHA_PROJECT || null, remote);
+  const event = toEvent(action, process.env.VILIHA_PROJECT || null, remote);
   if (!event) return;
   // Which list the person was shown before this prompt: ODIN alone decides whether the prompt is a yes to it.
-  const list = answers(input);
+  const list = answers(action);
   if (list) event.detail.work_list = list;
   // The conversation just entered an ODIN session: its project's memory is kept beside the event being sent (ODIN-1020).
   const remembered = chosen?.odin_session
-    ? afterSession(chosen, input.transcript_path, (session) => {
+    ? afterSession(chosen, action.transcript, (session) => {
         const body = { project: process.env.VILIHA_PROJECT || null, remote, machine: scope.machine, folders: folders ? folders.split(",") : [] };
         const conversation = conversationHeader()["Odin-Conversation"];
         return relayed("/v1/gate/session", body, { auth, wait: true, ms: 2000, conversation, session, direct: () => postJson("/v1/gate/session", body, { auth, session }) });
@@ -452,15 +428,13 @@ async function main() {
     : null;
   // Only the prompt's answer is read (ODIN's routing question, colleagues' updates); every other event is handed to the relay,
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
-  const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ status, body }, here] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company, lost), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session, lost }) }), wait ? readContext({ auth, offset: now.offset, scope, lost }) : null]);
-  const out = askOut(input.hook_event_name, body, wait ? replyOf(here, last, now.text) : null) ?? (await remembered);
-  if (out) write(JSON.stringify(out));
-  if (prompt && here?.line && status >= 200 && status < 300) answered(input.session_id);
+  const [{ status, body }, here] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company, lost), { auth, wait: prompt, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session, lost }) }), prompt ? readContext({ auth, offset: now.offset, scope, lost }) : null]);
+  write(tell((prompt ? askOut(body, replyOf(here, last, now.text)) : null) ?? (await remembered)));
+  if (prompt && here?.line && status >= 200 && status < 300) answered(action.session);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   deadline();
-  main().finally(() => process.exit(0));
+  main(process.argv[2]).finally(() => process.exit(0));
 }

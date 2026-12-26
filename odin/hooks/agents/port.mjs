@@ -15,6 +15,11 @@
  *   raw_name    the agent's own name for the tool
  *   call        the agent's id of this call, or null
  *   helper      the id of the sub-agent that makes the call, or null
+ *   prompt      what the person typed, or null
+ *   response    the tool's answer as the agent gives it; a command's has its output in stdout and stderr
+ *   failed      the agent reports the tool call as failed
+ *   ok          the tool worked: not failed, and its answer names no error or interruption
+ *   again       the agent was already kept from ending this turn once
  *
  * Verdict, what ODIN says about it, for `render(verdict, action)`:
  *   decision    one of DECISIONS (allow grants nothing: the agent's own permissions still apply)
@@ -22,6 +27,14 @@
  *   context     what the agent is told
  *   notice      what the person is told
  *   rewrite     the tool's whole input, replaced (under the gate's names)
+ *   output      after a command: its stdout and stderr, replaced
+ * At a stop, deny keeps the agent from ending its turn, for the reason given. Before a compaction, context is what the summary must keep.
+ *
+ * Entry, one line of the conversation's file, from `entry(line)` (the line parsed); null for one ODIN has no use for:
+ *   who         person (typed it), agent (answered) or odin (what ODIN's prompt hook added)
+ *   at          when, or null
+ *   text        what was said; for odin, the pieces it added
+ *   calls       the agent's tool calls: tool, tool_name and tool_input as in an action
  *
  * Capabilities, what the agent's hooks can do:
  *   ask         hold an action for the person; without it, ODIN refuses and tells the agent to ask the person
@@ -36,10 +49,13 @@ export const DECISIONS = Object.freeze(["allow", "ask", "deny"]);
 export function faults(adapter) {
   const wrong = [];
   if (typeof adapter?.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(adapter.id)) wrong.push("id is a short lower-case name");
-  for (const f of ["parse", "render"]) if (typeof adapter?.[f] !== "function") wrong.push(`${f} is a function`);
+  for (const f of ["parse", "render", "entry"]) if (typeof adapter?.[f] !== "function") wrong.push(`${f} is a function`);
   for (const c of ["ask", "rewrite", "failClosed"]) if (typeof adapter?.capabilities?.[c] !== "boolean") wrong.push(`capabilities.${c} is true or false`);
   return wrong;
 }
+
+/** What a hook prints: an agent's answer as JSON, or plain text where the agent reads text. */
+export const printed = (out) => (out === null || out === undefined ? null : typeof out === "string" ? out : JSON.stringify(out));
 
 /** The verdict in what this agent can express. A hold it cannot make is a refusal that says to ask the person, never a silent allow. */
 export function within(verdict, capabilities) {

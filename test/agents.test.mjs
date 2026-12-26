@@ -7,8 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AGENTS, agentOf } from "../odin/hooks/agents/index.mjs";
-import { KINDS, TOOLS, faults, within } from "../odin/hooks/agents/port.mjs";
+import { KINDS, TOOLS, faults, printed, within } from "../odin/hooks/agents/port.mjs";
 import { answer, signedOut } from "../odin/hooks/gate.mjs";
+import { received } from "../odin/hooks/hook.mjs";
 
 process.env.VILIHA_MACHINE_FILE = join(mkdtempSync(join(tmpdir(), "odin-agents-")), "machine-id");
 
@@ -18,6 +19,19 @@ const claudeShaped = (names) => ({
   edit: { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/w/app", tool_name: names.edit, tool_input: { file_path: "/w/app/a.ts", old_string: "SECRET", new_string: "x" } },
   read: { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/w/app", tool_name: names.read, tool_input: { file_path: "/w/app/a.ts" } },
   mcp: { hook_event_name: "PreToolUse", session_id: "c1", cwd: "/w/app", tool_name: "mcp__slack__post_message", tool_input: { text: "hi" } },
+  prompt: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: "/w/app", prompt: "fix it" },
+  ran: { hook_event_name: "PostToolUse", session_id: "c1", cwd: "/w/app", tool_name: names.command, tool_use_id: "t1", tool_input: { command: "ls" }, tool_response: { stdout: "long", stderr: "", other: 1 } },
+  broke: { hook_event_name: "PostToolUseFailure", session_id: "c1", cwd: "/w/app", tool_name: names.command, tool_use_id: "t1", tool_input: { command: "ls" } },
+  stop: { hook_event_name: "Stop", session_id: "c1", cwd: "/w/app", stop_hook_active: true },
+  compact: { hook_event_name: "PreCompact", session_id: "c1", cwd: "/w/app" },
+  file: {
+    person: { type: "user", timestamp: "2026-01-01T00:00:00Z", message: { content: "fix it" } },
+    agent: { type: "assistant", message: { content: [{ type: "text", text: "Done." }, { type: "tool_use", name: names.edit, input: {} }] } },
+    odin: { type: "attachment", attachment: { type: "hook_additional_context", hookEvent: "UserPromptSubmit", content: ["ODIN context: Fleet"] } },
+    other: { type: "user", message: { content: [{ type: "tool_result", content: "x" }] } },
+  },
+  held: (out) => (out?.decision === "block" ? out.reason : null),
+  output: (out) => out?.hookSpecificOutput?.updatedToolOutput,
   unknown: { hook_event_name: "SomethingNew", session_id: "c1" },
   said: (out) => ({ decision: out?.hookSpecificOutput?.permissionDecision ?? "allow", reason: out?.hookSpecificOutput?.permissionDecisionReason, context: out?.hookSpecificOutput?.additionalContext, notice: out?.systemMessage }),
 });
@@ -51,6 +65,29 @@ for (const adapter of AGENTS) {
     }
     assert.equal(adapter.parse(s.start).kind, "session-start");
     for (const odd of [s.unknown, {}, null, undefined, { hook_event_name: "toString" }]) assert.equal(adapter.parse(odd), null);
+  });
+
+  it("a prompt, a tool that ran or broke, a stop and a compaction are read into ODIN's own words", () => {
+    const of = (name) => adapter.parse(s[name]);
+    assert.deepEqual([of("prompt").kind, of("prompt").prompt], ["prompt", "fix it"]);
+    assert.deepEqual([of("ran").kind, of("ran").tool, of("ran").call, of("ran").failed, of("ran").ok, of("ran").response.stdout], ["after-action", "command", "t1", false, true, "long"]);
+    assert.deepEqual([of("broke").kind, of("broke").failed, of("broke").ok], ["after-action", true, false]);
+    assert.deepEqual([of("stop").kind, of("stop").again, of("compact").kind], ["stop", true, "before-compaction"]);
+  });
+
+  it("the conversation's file is read into ODIN's own words", () => {
+    const of = (name) => adapter.entry(s.file[name]);
+    assert.deepEqual([of("person").who, of("person").text], ["person", "fix it"]);
+    assert.deepEqual([of("agent").who, of("agent").text, of("agent").calls.map((c) => c.tool)], ["agent", "Done.", ["edit"]]);
+    assert.deepEqual([of("odin").who, of("odin").text], ["odin", ["ODIN context: Fleet"]]);
+    for (const none of [of("other"), adapter.entry(null), adapter.entry({})]) assert.equal(none, null);
+  });
+
+  it("a turn is kept open with a reason, a summary is told what to keep, and an output is replaced without losing the rest", () => {
+    const says = (name, verdict) => adapter.render(within(verdict, adapter.capabilities), adapter.parse(s[name]));
+    assert.equal(s.held(says("stop", { decision: "deny", reason: "keep the state" })), "keep the state");
+    assert.match(printed(says("compact", { decision: "allow", context: "keep the goal" })), /keep the goal/);
+    assert.deepEqual(s.output(says("ran", { decision: "allow", output: { stdout: "short" } })), { stdout: "short", stderr: "", other: 1 });
   });
 
   it("a command and an edit reach the gate by the gate's names, and an edit's content stays on the machine", async () => {
@@ -121,7 +158,7 @@ test("what an agent cannot express is made stricter or left out, never a silent 
   assert.match(held.reason, /sends mail[^]*ask them/);
   assert.deepEqual(within({ decision: "allow", reason: "r", rewrite: { prompt: "p" } }, none), { decision: "allow", reason: "r" });
   assert.equal(within(null, none), null);
-  assert.deepEqual(faults({ id: "Bad Id" }).length, 6);
+  assert.deepEqual(faults({ id: "Bad Id" }).length, 7);
 });
 
 test("an adapter has no rule, no network call and no state", () => {
@@ -129,7 +166,22 @@ test("an adapter has no rule, no network call and no state", () => {
   for (const f of readdirSync(dir)) assert.ok(!/\bfetch\b|node:|process\.|\basync\b/.test(readFileSync(new URL(f, dir), "utf8")), f);
 });
 
-test("the gate's core reads and prints no agent's format", () => {
-  const core = readFileSync(new URL("../odin/hooks/gate.mjs", import.meta.url), "utf8");
-  assert.ok(!/hook_event_name|hookSpecificOutput|systemMessage|permissionDecision/.test(core));
+test("no hook reads or prints an agent's own format: only its adapter does", () => {
+  const dir = new URL("../odin/hooks/", import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => /(?<!\.test)\.mjs$/.test(x))) {
+    assert.ok(!/hook_event_name|hookSpecificOutput|systemMessage|permissionDecision|tool_response|transcript_path|PostToolUse"/.test(readFileSync(new URL(f, dir), "utf8")), f);
+  }
+});
+
+test("a hook started for an agent ODIN does not know says so and does nothing", async () => {
+  const said = [];
+  const write = process.stderr.write;
+  process.stderr.write = (t) => (said.push(t), true);
+  try {
+    assert.equal(await received("nobody", ["{}"]), null);
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.match(said.join(""), /no agent is called "nobody"/);
+  assert.equal(await received("claude-code", ["not json"]), null);
 });

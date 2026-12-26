@@ -20,7 +20,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { agentOf } from "./agents/index.mjs";
-import { within } from "./agents/port.mjs";
+import { printed, within } from "./agents/port.mjs";
+import { DEFAULT_AGENT, received } from "./hook.mjs";
 import { testChange } from "./loosened.mjs";
 import { COMMITS, handRolled, markers, stagedDiff } from "./standard.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
@@ -367,7 +368,7 @@ export async function check(action, { env = process.env, place = where, send = p
 }
 
 /** What the hook prints for one input of an agent, or null to say nothing: its adapter reads it and prints ODIN's verdict. */
-export async function answer(input, { agent = "claude-code", ...deps } = {}) {
+export async function answer(input, { agent = DEFAULT_AGENT, ...deps } = {}) {
   const adapter = agentOf(agent);
   const action = adapter?.parse(input);
   if (!action) return null;
@@ -387,7 +388,7 @@ export function withBrief(toolInput, brief) {
 
 /** Installed but not signed in (a GitHub marketplace install skips the installer's token step): say so once, at the session's start,
  *  to the person and to the agent, instead of staying silent (2026-11-21: a whole night of work went past the gate unnoticed). */
-export function signedOut(input, env = process.env, agent = "claude-code") {
+export function signedOut(input, env = process.env, agent = DEFAULT_AGENT) {
   const adapter = agentOf(agent);
   const action = adapter?.parse(input);
   if (action?.kind !== "session-start") return null;
@@ -396,27 +397,16 @@ export function signedOut(input, env = process.env, agent = "claude-code") {
   return adapter.render({ decision: "allow", notice: say, context: `${say} Until then, call odin_recall and odin_ask yourself before working, and tell the person once.` }, action);
 }
 
-/** The agent is the one its hook configuration names (`gate.mjs codex`); Claude Code's names none. */
-async function main(agent = "claude-code") {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
-  let input;
-  try {
-    input = JSON.parse(raw || "{}");
-  } catch {
-    return;
-  }
+async function main(agent = DEFAULT_AGENT) {
+  const got = await received(agent);
+  if (!got) return;
   const auth = token();
-  if (!auth) {
-    const out = signedOut(input, process.env, agent);
-    if (out) process.stdout.write(JSON.stringify(out));
-    return;
-  }
+  const say = (out) => out && process.stdout.write(printed(out));
+  if (!auth) return void say(signedOut(got.raw, process.env, agent));
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
   // The ODIN session goes on every call, through the relay or directly (ODIN-686).
-  const out = await answer(input, { agent, cache: sessionCache(agentOf(agent)?.parse(input)?.session), send: (path, body, session) => relayed(path, body, { auth, conversation, session, direct: () => post(path, body, { auth, session }) }) });
-  if (out) process.stdout.write(JSON.stringify(out));
+  say(await answer(got.raw, { agent, cache: sessionCache(got.action.session), send: (path, body, session) => relayed(path, body, { auth, conversation, session, direct: () => post(path, body, { auth, session }) }) }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

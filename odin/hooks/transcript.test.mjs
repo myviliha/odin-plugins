@@ -1,4 +1,5 @@
 // ODIN-1070: a slow or failed request still gives the session's own last context line, never another session's, inside the budget.
+import { claudeCode } from "./agents/claude-code.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -85,9 +86,9 @@ test("the last line is used only when ODIN did not answer, and says so", () => {
   const last = lineOf("S-AAAAAA");
   assert.deepEqual(replyOf({ line: "new", answered: true }, last, SENT), { line: "new", show: true, sent: SENT });
   assert.equal(replyOf({ line: null, answered: true }, last, SENT).line, null, "refused: signed out or no longer in the session");
-  const said = askOut("UserPromptSubmit", {}, replyOf({ line: null, answered: false }, last, SENT)).hookSpecificOutput.additionalContext;
+  const said = askOut({}, replyOf({ line: null, answered: false }, last, SENT));
   assert.ok(said.startsWith(`ODIN context: ${last}\n`));
   assert.match(said, /did not answer in time/);
-  assert.match(lateOut("UserPromptSubmit", SENT, last), /Session S-AAAAAA/, "also when the whole budget runs out");
-  assert.match(lateOut("UserPromptSubmit", SENT), /could not be reached/);
+  assert.match(lateOut(SENT, last), /Session S-AAAAAA/, "also when the whole budget runs out");
+  assert.match(lateOut(SENT), /could not be reached/);
 });

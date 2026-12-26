@@ -12,6 +12,7 @@ const KIND = {
 const EVENT = { "session-start": "SessionStart", prompt: "UserPromptSubmit", "before-action": "PreToolUse", "after-action": "PostToolUse" };
 const TOOL = { Bash: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", NotebookEdit: "edit", Read: "read", Glob: "read", Grep: "read" };
 
+const textIn = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
 const toolOf = (name) => (typeof name !== "string" ? null : Object.hasOwn(TOOL, name) ? TOOL[name] : name.startsWith("mcp__") ? "mcp-call" : "other");
 
 export const claudeCode = Object.freeze({
@@ -34,17 +35,38 @@ export const claudeCode = Object.freeze({
       raw_name: raw.tool_name ?? null,
       call: raw.tool_use_id ?? null,
       helper: raw.agent_id ?? null,
+      prompt: raw.prompt ?? null,
+      response: raw.tool_response,
+      failed: event === "PostToolUseFailure",
+      ok: event !== "PostToolUseFailure" && raw.tool_response?.is_error !== true && raw.tool_response?.interrupted !== true,
+      again: raw.stop_hook_active === true,
     };
   },
 
   render(verdict, action) {
     if (!verdict) return null;
+    if (action.kind === "before-compaction") return verdict.context ?? null;
     const told = verdict.notice ? { systemMessage: verdict.notice } : {};
     const hookEventName = EVENT[action.kind];
     const say = (fields) => ({ ...told, hookSpecificOutput: { hookEventName, ...fields } });
+    if (action.kind === "stop") return verdict.decision !== "allow" ? { ...told, decision: "block", reason: verdict.reason } : verdict.notice ? told : null;
+    if (verdict.output) return say({ updatedToolOutput: { ...action.response, ...verdict.output } });
     if (verdict.decision !== "allow") return say({ permissionDecision: verdict.decision, permissionDecisionReason: verdict.reason });
     if (verdict.rewrite) return say({ permissionDecision: "allow", permissionDecisionReason: verdict.reason, updatedInput: verdict.rewrite });
     if (verdict.context !== undefined) return say({ additionalContext: verdict.context });
     return verdict.notice ? told : null;
+  },
+
+  entry(line) {
+    const said = line?.attachment;
+    if (said?.type === "hook_additional_context" && said.hookEvent === "UserPromptSubmit") return { who: "odin", at: null, text: [said.content].flat().filter((c) => typeof c === "string"), calls: [] };
+    const content = line?.message?.content;
+    if (line?.type === "user") {
+      const typed = typeof content === "string" || (Array.isArray(content) && content.some((b) => b?.type === "text"));
+      return typed && !line.isMeta ? { who: "person", at: line.timestamp ?? null, text: textIn(content), calls: [] } : null;
+    }
+    if (line?.type !== "assistant") return null;
+    const calls = Array.isArray(content) ? content.filter((b) => b?.type === "tool_use").map((b) => ({ tool: toolOf(b.name), tool_name: String(b.name ?? ""), tool_input: b.input ?? {} })) : [];
+    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls };
   },
 });

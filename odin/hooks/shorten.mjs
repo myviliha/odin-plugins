@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { holdsKey } from "../scan/health.mjs";
 import { conversationHeader } from "./conversation.mjs";
+import { DEFAULT_AGENT, received, rendered } from "./hook.mjs";
 import { scopeOf, sessionHeader } from "./session.mjs";
 import { token } from "./stream.mjs";
 
@@ -233,11 +234,11 @@ export async function odin(path, body, { env = process.env, session = null, ms =
 }
 
 /** The shortened output and its counts, or null to leave the output as it is. */
-function shortened(input, r, rules, env) {
+function shortened(action, r, rules, env) {
   const stderr = typeof r.stderr === "string" ? r.stderr : "";
   const before = r.stdout.length + stderr.length;
   if (before < rules.min) return null;
-  const kind = kindOf(input.tool_input?.command, rules);
+  const kind = kindOf(action.tool_input?.command, rules);
   if (!kind) return null;
   const o = shorten(kind, r.stdout, rules);
   const e = shorten(kind, stderr, rules);
@@ -249,21 +250,21 @@ function shortened(input, r, rules, env) {
   const note = (path) => `\n[ODIN ${left ? `left out ${left} lines that ${kind.note}` : kind.group.same}. Full output: ${path}]`;
   // The gain is judged before anything is written; the path is no longer than this.
   if (o.text.length + e.text.length + note(join(dir, "x".repeat(84))).length > before * rules.worth) return null;
-  const stdout = o.text + note(keep(input.tool_use_id, full, dir));
+  const stdout = o.text + note(keep(action.call, full, dir));
   return {
     saved: { kind: kind.kind, before, after: stdout.length + e.text.length, lines: left },
-    output: { ...r, stdout, ...(stderr ? { stderr: e.text } : {}) },
+    output: { stdout, ...(stderr ? { stderr: e.text } : {}) },
   };
 }
 
-/** The hook's answer for one call, or null to leave the output as it is. */
-export async function answer(input, { env = process.env, send = odin } = {}) {
+/** ODIN's verdict on one call's output, or null to leave the output as it is. */
+export async function answer(action, { env = process.env, send = odin } = {}) {
   if (/^(?:off|0|false)$/i.test(env.VILIHA_SHORTEN ?? "")) return null;
-  if (input.hook_event_name !== "PostToolUse" || input.tool_name !== "Bash") return null;
-  const r = input.tool_response;
+  if (action?.kind !== "after-action" || action.failed || action.tool !== "command") return null;
+  const r = action.response;
   if (!r || typeof r !== "object" || typeof r.stdout !== "string" || r.interrupted || r.isImage || r.is_error) return null;
   const before = r.stdout.length + (typeof r.stderr === "string" ? r.stderr.length : 0);
-  const session = scopeOf(input.session_id, env).odin_session;
+  const session = scopeOf(action.session, env).odin_session;
   const tally = tallyOf(env, session);
   // An output Claude Code saved to a file of its own is only a part here, so the full one could not be kept.
   if (before < FLOOR || r.persistedOutputPath) {
@@ -278,7 +279,7 @@ export async function answer(input, { env = process.env, send = odin } = {}) {
     else count(tally, before);
     return null;
   }
-  const done = shortened(input, r, rules, env);
+  const done = shortened(action, r, rules, env);
   const tell = [];
   // Counts only: never the command, the output or where it ran.
   if (done) tell.push(send("/v1/gate/shorten/saved", done.saved, { env, session, ms: TELL_MS }));
@@ -287,18 +288,17 @@ export async function answer(input, { env = process.env, send = odin } = {}) {
     tell.push(send("/v1/gate/shorten/seen", { outputs: seen.outputs + 1, chars: seen.chars + before, covered: done ? before : 0 }, { env, session, ms: TELL_MS }));
   } else drain(tally);
   await Promise.all(tell);
-  return done && { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: done.output } };
+  return done && { decision: "allow", output: done.output };
 }
 
-async function main() {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
+async function main(agent = DEFAULT_AGENT) {
+  const { adapter, action } = (await received(agent)) ?? {};
   try {
-    const out = await answer(JSON.parse(raw || "{}"));
-    if (out) process.stdout.write(JSON.stringify(out));
+    const out = action && rendered(adapter, await answer(action), action);
+    if (out) process.stdout.write(out);
   } catch {
     // the agent keeps the original output
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv[2]);

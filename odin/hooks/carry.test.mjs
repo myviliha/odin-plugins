@@ -76,14 +76,14 @@ test("the start names the earlier conversation, and ODIN's answer decides whose 
 test("before a compaction ODIN saves the work; without ODIN the summary keeps it and says so", async () => {
   const sent = [];
   const reply = (status, body = {}) => async (path, payload) => (sent.push({ path, payload }), { status, body });
-  const input = { hook_event_name: "PreCompact", session_id: OLD, trigger: "auto", custom_instructions: null };
+  const input = claudeCode.parse({ hook_event_name: "PreCompact", session_id: OLD, trigger: "auto", custom_instructions: null });
   assert.equal(await compactOut(input, { session: "S-7BDRRT", project: "fleet", send: reply(200, { saved: true, say: "Keep S-7BDRRT." }) }), "Keep S-7BDRRT.");
   assert.deepEqual(sent, [{ path: "/v1/gate/compaction", payload: { session: OLD, project: "fleet" } }], "nothing of the conversation is sent");
   for (const status of [0, 401, 500]) assert.equal(await compactOut(input, { session: "S-7BDRRT", send: reply(status) }), NOT_SAVED);
   assert.equal(await compactOut(input, { session: "S-7BDRRT", send: reply(200, { saved: false, say: null }) }), null, "ODIN is paused");
   assert.equal(await compactOut(input, { session: undefined, send: reply(200, { say: "x" }) }), null, "a conversation in no session has nothing to save");
   const before = sent.length;
-  assert.equal(await compactOut({ ...input, agent_id: "helper-1" }, { session: "S-7BDRRT", send: reply(200) }), HELPER_KEEPS);
+  assert.equal(await compactOut({ ...input, helper: "helper-1" }, { session: "S-7BDRRT", send: reply(200) }), HELPER_KEEPS);
   assert.equal(sent.length, before, "a helper's compaction writes nothing into its lead's session");
   const hooks = JSON.parse(readFileSync(new URL("./hooks.json", import.meta.url), "utf8")).hooks;
   assert.match(hooks.PreCompact[0].hooks[0].command, /stream\.mjs/);
