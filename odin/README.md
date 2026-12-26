@@ -24,6 +24,9 @@ every session recorded on ODIN's server. Nothing of the framework or of a projec
   that as a miss (paths and line counts, never content); ODIN alerts your administrators and learns a gate rule from it.
 - **Recording:** the hooks send each step (session start, prompt, tool, edited file, finish) to ODIN. Shorter output, below, is off until your company turns it on.
   A prompt's text is kept only if your company turns that on; otherwise only its length.
+  Right after your agent shows you a list of work, ODIN compares your answer with a plain yes; whether its text is kept is
+  the same choice of your company's. The list waits in
+  `~/.config/viliha/sessions`, readable by you only, until you answer.
 - **Memory:** in Claude Code, ODIN keeps one file of its own in Claude's memory for the folder
   (`~/.claude/projects/<folder>/memory/odin.md`): how you work, the project's rules and where things are, so a session starts at once.
   Only your account on this computer can read it. It holds one project and no credential, is replaced at each session's start and

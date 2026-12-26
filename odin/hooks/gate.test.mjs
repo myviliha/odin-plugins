@@ -232,3 +232,18 @@ test("the choice survives on disk (ODIN-1016)", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a helper agent's call of an ODIN tool is named to ODIN each time, so its lead is still told things (ODIN-1063)", async () => {
+  const kept = new Set();
+  const cache = { seen: (t, i) => kept.has(`${t}:${JSON.stringify(i)}`), keep: (t, i) => kept.add(`${t}:${JSON.stringify(i)}`) };
+  const allow = { status: 200, body: { decision: "allow" } };
+  const whoami = (over) => input({ tool_name: "mcp__plugin_odin_odin__odin_whoami", tool_input: {}, ...over });
+  for (const id of ["toolu_1", "toolu_2"]) {
+    const helper = await ask(whoami({ agent_id: "agent-7", tool_use_id: id }), allow, { cache });
+    assert.equal(helper.calls.length, 1);
+    assert.equal(helper.calls[0].body.agent, "agent-7");
+    assert.equal(helper.calls[0].body.tool_use_id, id);
+  }
+  assert.equal((await ask(whoami({ tool_use_id: "toolu_3" }), allow, { cache })).calls.length, 1);
+  assert.equal((await ask(whoami({ tool_use_id: "toolu_4" }), allow, { cache })).calls.length, 0, "the lead's own repeated call goes on as before");
+});

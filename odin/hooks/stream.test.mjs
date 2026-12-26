@@ -1,7 +1,11 @@
 // The working-state reminder (ODIN-343): said inside the turn after a commit, push or merge; the Stop hook is only the fallback.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { stateOwed, stateOut, workOut, lateOut, deadline, write, BUDGET_MS } from "./stream.mjs";
+import { stateOwed, stateOut, workOut, lateOut, deadline, write, BUDGET_MS, askOut, eventsBody, fetchContext } from "./stream.mjs";
+import { answered, asking } from "./session.mjs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const line = (o) => JSON.stringify(o);
 const user = line({ type: "user", message: { content: "do it" } });
@@ -51,4 +55,38 @@ test("the prompt hook has a budget under Claude Code's limit and answers when it
   assert.equal(write("first", (t) => seen.push(t)), true);
   assert.equal(write("second", (t) => seen.push(t)), false, "one answer, never two");
   assert.deepEqual(seen, ["first"]);
+});
+
+// ODIN-1062: ODIN tells a conversation each thing once; the server decides, and the hook adds nothing when nothing changed.
+test("a prompt after which nothing changed adds nothing at all", async () => {
+  const said = (r) => askOut("UserPromptSubmit", {}, r)?.hookSpecificOutput.additionalContext;
+  assert.equal(said({ line: "Project Fleet", show: false, sent: "x" }), undefined);
+  assert.match(said({ line: "Project Fleet", show: true, sent: "x" }), /^ODIN context: Project Fleet\n/);
+  assert.match(said({ line: null, sent: "x" }), /could not be reached/, "an outage is still said");
+  const more = askOut("UserPromptSubmit", { updates: "Eric handed you FLT-7" }, { line: "Project Fleet", show: false, sent: "x" });
+  assert.equal(more.hookSpecificOutput.additionalContext, "Eric handed you FLT-7", "what is new comes without the line");
+
+  const from = (body) => fetchContext({ api: "https://odin.test", auth: "t", offset: "+07:00", fetchImpl: async () => ({ ok: true, json: async () => body }) });
+  assert.deepEqual(await from({ line: "Project Fleet", show: false }), { line: "Project Fleet", show: false });
+  assert.deepEqual(await from({ line: "Project Fleet" }), { line: "Project Fleet", show: true }, "a server that does not decide shows the line, as before");
+  assert.equal(await from({}), null);
+});
+
+test("an answer that never arrived is asked for again, and only then", async () => {
+  const env = { VILIHA_SESSIONS_DIR: mkdtempSync(join(tmpdir(), "odin-asked-")) };
+  const id = "session-aaaaaaaa";
+  assert.equal(asking(id, { env }), false, "the first prompt");
+  assert.equal(asking(id, { env }), true, "its answer never came");
+  answered(id, { env });
+  assert.equal(asking(id, { env }), false, "it came");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(env.VILIHA_SESSIONS_DIR, readdirSync(env.VILIHA_SESSIONS_DIR)[0]), "utf8"))), ["at"], "only a time is kept");
+  assert.equal(asking("../escape", { env }), false, "never a path");
+  rmSync(env.VILIHA_SESSIONS_DIR, { recursive: true });
+
+  assert.deepEqual(eventsBody({ kind: "prompt" }), { events: [{ kind: "prompt" }] });
+  assert.equal(eventsBody({ kind: "prompt" }, null, true).lost, true);
+  const asked = [];
+  const fetchImpl = async (url) => (asked.push(url), { ok: true, json: async () => ({ line: "x" }) });
+  for (const lost of [false, true]) await fetchContext({ api: "https://odin.test", auth: "t", fetchImpl, lost });
+  assert.ok(asked[0].includes("prompt=true") && !asked[0].includes("lost") && asked[1].includes("lost=true"), asked.join());
 });
