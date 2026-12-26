@@ -6,7 +6,7 @@
  * follows its folder, then the person's default.
  * The ODIN session (`S-XXXXXX`) the tools put the conversation in is kept here too and sent as the `Odin-Session` header on every
  * gate, events and context call (REQ-DEVICE-GRANTS FR-15, ODIN-686): the session is the boundary, and its company is the one the
- * server uses, so inside a session no company choice is sent. A server older than ODIN-686 ignores the header. The file holds two ids and a time, nothing secret, and is a few bytes:
+ * server uses, so inside a session no company choice is sent. A server older than ODIN-686 ignores the header. The file holds ids and a time, nothing secret, and is a few bytes:
  *   ~/.config/viliha/sessions/<session id>.json     (VILIHA_SESSIONS_DIR moves it)
  * Files not touched for VILIHA_SESSION_KEEP_DAYS (7) are removed. Every function is silent and never throws: without the file the
  * session simply follows its folder. Standard library only.
@@ -87,7 +87,8 @@ export function read(id, { env = process.env, load = (f) => readFileSync(f, "utf
   if (!file) return {};
   try {
     const c = JSON.parse(load(file));
-    return { company: UUID.test(c.company ?? "") ? c.company : null, project: typeof c.project === "string" ? c.project : null, focus: c.focus === "personal" || c.focus === "everything" ? c.focus : null, odin_session: SESSION_ID.test(c.odin_session ?? "") ? c.odin_session : null };
+    const kept = { company: UUID.test(c.company ?? "") ? c.company : null, project: typeof c.project === "string" ? c.project : null, focus: c.focus === "personal" || c.focus === "everything" ? c.focus : null, odin_session: SESSION_ID.test(c.odin_session ?? "") ? c.odin_session : null };
+    return SAFE_ID.test(c.conversation ?? "") ? { ...kept, conversation: c.conversation } : kept;
   } catch {
     return {};
   }
@@ -98,19 +99,26 @@ export function write(id, choice, { env = process.env, save = (f, text) => (mkdi
   const file = fileOf(id, env);
   if (!file || !choice) return false;
   try {
-    save(file, JSON.stringify({ company: choice.company ?? null, project: choice.project ?? null, focus: choice.focus ?? null, odin_session: choice.odin_session ?? null, at: new Date().toISOString() }));
+    save(file, JSON.stringify({ company: choice.company ?? null, project: choice.project ?? null, focus: choice.focus ?? null, odin_session: choice.odin_session ?? null, ...(choice.odin_session && choice.conversation ? { conversation: choice.conversation } : {}), at: new Date().toISOString() }));
     return true;
   } catch {
     return false;
   }
 }
 
-/** Record what a PostToolUse call chose, if it chose anything. Returns the choice kept, or null. */
-export function record(input, opts = {}) {
+/** Record what a PostToolUse call chose, if it chose anything. Returns the choice kept, or null. `conversation` is the id ODIN's tools
+ *  know this conversation by, kept beside its ODIN session so the session carries on when that id changes (carry.mjs, ODIN-1030). */
+export function record(input, { conversation, ...opts } = {}) {
   if (input?.hook_event_name !== "PostToolUse") return null;
   const id = input.session_id;
   const choice = chosenBy(input.tool_name, input.tool_input, input.tool_response, read(id, opts));
-  return choice && write(id, choice, opts) ? choice : null;
+  return choice && write(id, conversation ? { ...choice, conversation } : choice, opts) ? choice : null;
+}
+
+/** A session kept by a plugin that did not write the conversation beside it gets it at the next prompt. */
+export function stamp(id, conversation, opts = {}) {
+  const own = read(id, opts);
+  return own.odin_session && !own.conversation ? write(id, { ...own, conversation }, opts) : false;
 }
 
 /** The fields a request carries for this session: only what it chose. Inside an ODIN session no company is sent: the session's own

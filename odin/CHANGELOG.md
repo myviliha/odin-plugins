@@ -1,5 +1,18 @@
 # ODIN plugin changelog
 
+## 0.7.41 (2026-12-27)
+
+- A conversation stays in its ODIN session when Claude Code gives it a new id (ODIN-1030): when you send it to the background, and when
+  you start it again with `--resume`. You are not asked which session to use. A session you resumed in another agent since is not taken
+  back, and a fork you make to work beside the first starts without one. To know the earlier conversation, the plugin reads the last
+  lines of your transcripts on this machine; nothing of them is sent.
+- When the context window is full, ODIN saves where the work stands before Claude Code compacts it, and gives it back whole after
+  (ODIN-1031): the goal, the work in flight, what was decided, what waits, the next step and what to avoid. When ODIN cannot be reached
+  the compaction goes on, and your agent tells you that the state was not saved.
+- ODIN starts to learn when an agent writes a slow or needless algorithm (ODIN-1066), such as a loop inside a loop over other data or a
+  sort written by hand. For now it only watches: nothing is said and no edit waits. The plugin looks at the edit on this machine and
+  sends the name of what it saw, never the code.
+
 ## 0.7.40 (2026-12-26)
 
 - One yes covers the work your agent listed, where ODIN has turned it on for your company (ODIN-1061): Claude Code shows the steps when
