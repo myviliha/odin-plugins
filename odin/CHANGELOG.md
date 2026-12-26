@@ -1,6 +1,6 @@
 # ODIN plugin changelog
 
-## 0.7.41 (not released)
+## 0.7.41 (2026-12-27)
 
 - A conversation stays in its ODIN session when Claude Code gives it a new id (ODIN-1030): when you send it to the background, and when
   you start it again with `--resume`. You are not asked which session to use. A session you resumed in another agent since is not taken
