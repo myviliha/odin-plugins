@@ -41,7 +41,7 @@ function loops(code) {
     if (!text || /^(?:\/\/|#|\*)/.test(text)) continue;
     const indent = line.length - text.length;
     while (open.length && indent <= open.at(-1).indent) open.pop();
-    const head = FOR_COUNT.exec(line) ?? FOR_IN.exec(line);
+    const head = line.match(FOR_COUNT) ?? line.match(FOR_IN);
     if (head) {
       const over = head[2].trim().replace(/\)+$/, "");
       const grows = !FIXED.some((f) => f.test(over));
@@ -49,7 +49,7 @@ function loops(code) {
       open.push({ indent, names: new Set(names(head[1])), grows });
     } else if (open.some((l) => l.grows)) {
       if (QUERIES.test(line)) found.add("query-in-loop");
-      const made = ASSIGN.exec(line);
+      const made = line.match(ASSIGN);
       if (made && names(made[2]).some(held)) open.at(-1).names.add(made[1]);
     }
   }
