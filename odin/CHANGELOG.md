@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.39 (2026-12-26)
+
+- The line with your company, project and session no longer goes missing when ODIN answers slowly (ODIN-1070): a slow request is asked a
+  second time, and if ODIN still does not answer, your agent gets this session's last line and is told so. It is read back from the
+  conversation's own transcript, so nothing new is kept on your machine, and a line of another session is never shown.
+- Each step is quicker in a long conversation: the transcript is read from its end, not whole.
+
 ## 0.7.38 (2026-12-26)
 
 - The engineering standard is enforced in Claude Code (ODIN-930): the gate is told which sub-agent makes a call, the name of the

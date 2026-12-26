@@ -14,7 +14,7 @@
  * The one thing kept on this machine is what a session chose with odin_switch_company or odin_set_focus (session.mjs, ODIN-551): two
  * ids by session id, sent back so one session's choice never moves another.
  * At a prompt it also asks ODIN who and where the person is (ODIN-197, GET /v1/me/context) and adds that line, the prompt's local time and the
- * instruction to open and close the reply with them; at Stop it tells the person how long the turn took (read from the transcript).
+ * instruction to open the reply with them; when ODIN does not answer in time it is this session's last line, read back from the transcript (ODIN-1070). At Stop it tells the person how long the turn took (read from the transcript).
  * Standard library only.
  */
 import { execFileSync } from "node:child_process";
@@ -27,6 +27,7 @@ import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
 import { afterSession } from "./memory.mjs";
 import { prune, record, scopeOf, sessionHeader } from "./session.mjs";
+import { lastContextLine, linesBack } from "./transcript.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -141,20 +142,53 @@ export function clock(at = new Date()) {
   return { text: `${pad(at.getDate())} ${month} ${pad(at.getHours())}:${pad(at.getMinutes())} (UTC${zone})`, offset: zone };
 }
 
-/** Who and where for the reply (ODIN-197): the line ODIN gives, or null when it cannot be had in time. Never throws. */
-export async function fetchContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 1500, offset = clock().offset, scope = {} } = {}) {
-  if (!auth) return null;
+/** How long one ask for the context line may take, when a second is sent beside a slow first, and how long both have together. */
+const CONTEXT_MS = 2500;
+const CONTEXT_AGAIN_MS = 700;
+
+/** One ask for the context line: `{ line, answered }`; `answered` is false only when ODIN could not be reached or was failing. */
+async function askContext({ api, auth, fetchImpl, ms, offset, scope }) {
   const base = api.replace(/\/+$/, "");
   try {
     // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
     const where = ["company", "project", "focus", "odin_session", "remote", "session", "machine", "folders"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
     const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(scope.odin_session) }, signal: AbortSignal.timeout(ms) });
-    if (!res.ok) return null;
+    if (!res.ok) return { line: null, answered: !(res.status >= 500) };
     const line = (await res.json().catch(() => null))?.line;
-    return typeof line === "string" && line ? line : null;
+    return { line: typeof line === "string" && line ? line : null, answered: true };
   } catch {
-    return null;
+    return { line: null, answered: false };
   }
+}
+
+/**
+ * Who and where for the reply (ODIN-197): `{ line, answered }`. A slow or failed first ask is followed by a second on its own
+ * connection, and the first answer wins (ODIN-1070). Never throws.
+ */
+export async function readContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = CONTEXT_MS, again = CONTEXT_AGAIN_MS, offset = clock().offset, scope = {} } = {}) {
+  // Signed out is not a slow ODIN: the last line is not used then.
+  if (!auth) return { line: null, answered: true };
+  const ask = (left) => askContext({ api, auth, fetchImpl, ms: left, offset, scope });
+  const first = ask(ms);
+  let timer;
+  const slow = new Promise((done) => (timer = setTimeout(done, again, null)));
+  const early = await Promise.race([first, slow]);
+  clearTimeout(timer);
+  if (early?.answered) return early;
+  const second = ask(Math.max(1, ms - again));
+  const won = await Promise.any([first, second].map(async (a) => ((await a).answered ? a : Promise.reject(new Error("no answer"))))).catch(() => null);
+  return won ?? { line: null, answered: false };
+}
+
+/** The context line alone, or null when it cannot be had in time. Never throws. */
+export async function fetchContext(opts) {
+  return (await readContext(opts)).line;
+}
+
+/** What the prompt says of who and where: ODIN's line; when ODIN did not answer in time, this session's last one, said to be so. A
+ *  refusal is an answer: the last line is not used then. */
+export function replyOf({ line, answered }, last, sent) {
+  return !line && !answered && last ? { line: last, sent, kept: true } : { line, sent };
 }
 
 /** "1m 12s", "45s" or "2h 3m": how long a turn took. */
@@ -164,13 +198,16 @@ export function took(ms) {
   return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }
 
+/** A transcript's lines, the newest first; `read` gives the whole text instead (the tests). */
+function newestFirst(path, read) {
+  return read ? read(path).split("\n").filter((l) => l.trim()).reverse() : linesBack(path);
+}
+
 /** When the person's last prompt was sent, read from the session transcript (read only: nothing is kept here); null if unreadable. */
-export function turnStart(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
+export function turnStart(transcriptPath, read) {
   try {
-    const lines = read(transcriptPath).split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].trim()) continue;
-      const e = JSON.parse(lines[i]);
+    for (const text of newestFirst(transcriptPath, read)) {
+      const e = JSON.parse(text);
       const c = e?.message?.content;
       const typed = typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text"));
       if (e?.type === "user" && !e.isMeta && typed && e.timestamp) return new Date(e.timestamp);
@@ -182,12 +219,10 @@ export function turnStart(transcriptPath, read = (p) => readFileSync(p, "utf8"))
 }
 
 /** The agent's last answer in the session transcript, at most 2,000 characters (read only); null if unreadable (ODIN-340). */
-export function lastAnswer(transcriptPath, read = (p) => readFileSync(p, "utf8"), max = 2000) {
+export function lastAnswer(transcriptPath, read, max = 2000) {
   try {
-    const lines = read(transcriptPath).split("\n");
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (!lines[i].trim()) continue;
-      const e = JSON.parse(lines[i]);
+    for (const text of newestFirst(transcriptPath, read)) {
+      const e = JSON.parse(text);
       if (e?.type !== "assistant") continue;
       const c = e?.message?.content;
       const t = typeof c === "string" ? c : Array.isArray(c) ? c.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "";
@@ -215,7 +250,8 @@ export function askOut(hook, body, reply = null) {
   if (reply) {
     const sent = `Prompt sent ${reply.sent}.`;
     const close = "do not write when you finished or how long it took, and run nothing to find out: ODIN shows the measured time when the turn ends.";
-    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given; ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
+    const kept = reply.kept ? " ODIN did not answer in time, so the line is this session's last one." : "";
+    parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent}${kept} Open your reply with the ODIN context line exactly as given; ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
   }
   // What to do through ODIN on this prompt, without the person having to mention it (ODIN-240); the server leaves it out while paused.
   if (typeof body?.lead === "string" && body.lead) parts.push(body.lead);
@@ -237,13 +273,12 @@ export function askOut(hook, body, reply = null) {
 const WORK = /\bgit\s+(commit|push|merge)\b|\bglab\s+mr\s+(create|merge)\b|\bgh\s+pr\s+(create|merge)\b/;
 
 /** What this turn did since the person's last prompt: whether it changed the work, and whether it kept the working state. */
-function turnWork(transcriptPath, read = (p) => readFileSync(p, "utf8")) {
-  const lines = read(transcriptPath).split("\n").filter((l) => l.trim());
+function turnWork(transcriptPath, read) {
   let changed = false;
   let kept = false;
   let edits = 0;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const e = JSON.parse(lines[i]);
+  for (const text of newestFirst(transcriptPath, read)) {
+    const e = JSON.parse(text);
     const c = e?.message?.content;
     if (e?.type === "user" && !e.isMeta && (typeof c === "string" || (Array.isArray(c) && c.some((b) => b?.type === "text")))) break;
     if (e?.type !== "assistant" || !Array.isArray(c)) continue;
@@ -309,8 +344,8 @@ export function write(text, out = (t) => process.stdout.write(t)) {
   return true;
 }
 /** What the prompt hears if the budget runs out before ODIN answers. */
-export function lateOut(hook, sent) {
-  const out = askOut(hook, {}, { line: null, sent });
+export function lateOut(hook, sent, last = null) {
+  const out = askOut(hook, {}, replyOf({ line: null, answered: false }, last, sent));
   return out ? JSON.stringify(out) : null;
 }
 export function deadline(ms = BUDGET_MS, end = () => (write(late), process.exit(0))) {
@@ -345,7 +380,9 @@ async function main() {
   if (done || hold || remind) write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
   const prompt = input.hook_event_name === "UserPromptSubmit";
   const now = clock();
-  if (prompt) late = lateOut(input.hook_event_name, now.text);
+  // This session's last line, for when ODIN does not answer in time (ODIN-1070): read before anything that can be slow.
+  const last = prompt ? lastContextLine(input.transcript_path, scopeOf(input.session_id).odin_session, now.text) : null;
+  if (prompt) late = lateOut(input.hook_event_name, now.text, last);
   // The token is read once (the Keychain can take a second each time).
   const auth = token();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
@@ -358,7 +395,7 @@ async function main() {
   const scope = { ...scopeOf(input.session_id), session: input.session_id, remote, machine: folders ? machineId() : null, folders };
   if (process.env.VILIHA_RECORD === "off") {
     // Recording paused: the prompt still hears who and where it is.
-    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ auth, offset: now.offset, scope }), sent: now.text }) : null;
+    const out = prompt ? askOut(input.hook_event_name, {}, replyOf(await readContext({ auth, offset: now.offset, scope }), last, now.text)) : null;
     if (out) write(JSON.stringify(out));
     return;
   }
@@ -376,8 +413,8 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
-  const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null) ?? (await remembered);
+  const [{ body }, context] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? readContext({ auth, offset: now.offset, scope }) : null]);
+  const out = askOut(input.hook_event_name, body, wait ? replyOf(context, last, now.text) : null) ?? (await remembered);
   if (out) write(JSON.stringify(out));
 }
 
