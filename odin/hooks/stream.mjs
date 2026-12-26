@@ -26,7 +26,8 @@ import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
 import { afterSession } from "./memory.mjs";
-import { prune, record, scopeOf, sessionHeader } from "./session.mjs";
+import { answered, asking, prune, record, scopeOf, sessionHeader } from "./session.mjs";
+import { answers, listed, shownAtStop } from "./worklist.mjs";
 
 const EDITS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -93,9 +94,9 @@ export function token(
 }
 
 /** The events' body (ODIN-551): the session's chosen company beside them, so a personal token files the work where the session is;
- *  without a choice the server uses the person's default. */
-export function eventsBody(event, company = null) {
-  return company ? { events: [event], company } : { events: [event] };
+ *  without a choice the server uses the person's default. `lost`: the last prompt's answer never arrived, so ODIN tells it again. */
+export function eventsBody(event, company = null, lost = false) {
+  return { events: [event], ...(company ? { company } : {}), ...(lost ? { lost: true } : {}) };
 }
 
 /** Send one event; resolves to the HTTP status, or 0 when the server could not be reached in time. Never throws. */
@@ -111,11 +112,11 @@ export async function send(event, { api = process.env.VILIHA_API ?? "https://api
 }
 
 /** Send one event and read ODIN's answer: { status, body }, status 0 when the server could not be reached. Never throws. */
-export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null } = {}) {
+export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null, lost = false } = {}) {
   if (!event || !auth) return { status: 0, body: {} };
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company)), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company, lost)), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -141,17 +142,18 @@ export function clock(at = new Date()) {
   return { text: `${pad(at.getDate())} ${month} ${pad(at.getHours())}:${pad(at.getMinutes())} (UTC${zone})`, offset: zone };
 }
 
-/** Who and where for the reply (ODIN-197): the line ODIN gives, or null when it cannot be had in time. Never throws. */
-export async function fetchContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 1500, offset = clock().offset, scope = {} } = {}) {
+/** Who and where for the reply (ODIN-197): `{ line, show }`, or null when it cannot be had in time. `show` is false when ODIN says the
+ *  conversation already has this line (ODIN-1062); a server that does not say shows it. Never throws. */
+export async function fetchContext({ api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 1500, offset = clock().offset, scope = {}, lost = false } = {}) {
   if (!auth) return null;
   const base = api.replace(/\/+$/, "");
   try {
     // Where this session is (ODIN-551): its own choice, then its folder; a request that names neither gets the person's default.
     const where = ["company", "project", "focus", "odin_session", "remote", "session", "machine", "folders"].filter((k) => scope[k]).map((k) => `&${k}=${encodeURIComponent(scope[k])}`).join("");
-    const res = await fetchImpl(`${base}/v1/me/context?utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(scope.odin_session) }, signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/me/context?prompt=true${lost ? "&lost=true" : ""}&utc_offset=${encodeURIComponent(offset)}${where}`, { headers: { authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(scope.odin_session) }, signal: AbortSignal.timeout(ms) });
     if (!res.ok) return null;
-    const line = (await res.json().catch(() => null))?.line;
-    return typeof line === "string" && line ? line : null;
+    const body = await res.json().catch(() => null);
+    return typeof body?.line === "string" && body.line ? { line: body.line, show: body.show !== false } : null;
   } catch {
     return null;
   }
@@ -211,8 +213,9 @@ export function askOut(hook, body, reply = null) {
   const ask = body?.ask;
   const parts = [];
   // Who and where, and when this prompt was sent (ODIN-197). The time a turn took is measured and shown by the Stop hook, so the agent
-  // is told not to work it out: it ran commands for it and still wrote a wrong time (ODIN-1009).
-  if (reply) {
+  // is told not to work it out: it ran commands for it and still wrote a wrong time (ODIN-1009). All of it once, and again only when
+  // the line changed (ODIN-1062): the server decides.
+  if (reply && reply.show !== false) {
     const sent = `Prompt sent ${reply.sent}.`;
     const close = "do not write when you finished or how long it took, and run nothing to find out: ODIN shows the measured time when the turn ends.";
     parts.push(reply.line ? `ODIN context: ${reply.line}\n${sent} Open your reply with the ODIN context line exactly as given; ${close}` : `${sent} ODIN could not be reached for the context line; ${close}`);
@@ -342,7 +345,11 @@ async function main() {
       remind = null;
     }
   }
-  if (done || hold || remind) write(JSON.stringify({ ...(done ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
+  // A list of work waiting for the person's yes is the last thing they read of the turn (ODIN-1061), so not while the turn goes on.
+  listed(input);
+  const shown = input.hook_event_name === "Stop" && !hold ? shownAtStop(input.session_id, { heard: process.env.VILIHA_RECORD !== "off" }) : null;
+  const ended = shown ? { systemMessage: [done?.systemMessage, shown].filter(Boolean).join("\n") } : done;
+  if (ended || hold || remind) write(JSON.stringify({ ...(ended ?? {}), ...(hold ?? {}), ...(remind ?? {}) }));
   const prompt = input.hook_event_name === "UserPromptSubmit";
   const now = clock();
   if (prompt) late = lateOut(input.hook_event_name, now.text);
@@ -356,14 +363,21 @@ async function main() {
   // is found from them (folder links per machine).
   const folders = folderHashes(input.cwd ?? process.cwd()).join(",");
   const scope = { ...scopeOf(input.session_id), session: input.session_id, remote, machine: folders ? machineId() : null, folders };
+  // Whether the last prompt's answer never arrived (the hook ran out of time, ODIN was away): what it said is then told again.
+  const lost = prompt && Boolean(auth) && asking(input.session_id);
   if (process.env.VILIHA_RECORD === "off") {
     // Recording paused: the prompt still hears who and where it is.
-    const out = prompt ? askOut(input.hook_event_name, {}, { line: await fetchContext({ auth, offset: now.offset, scope }), sent: now.text }) : null;
+    const here = prompt ? await fetchContext({ auth, offset: now.offset, scope, lost }) : null;
+    const out = prompt ? askOut(input.hook_event_name, {}, { ...(here ?? { line: null }), sent: now.text }) : null;
     if (out) write(JSON.stringify(out));
+    if (here) answered(input.session_id);
     return;
   }
   const event = toEvent(input, process.env.VILIHA_PROJECT || null, remote);
   if (!event) return;
+  // Which list the person was shown before this prompt: ODIN alone decides whether the prompt is a yes to it.
+  const list = answers(input);
+  if (list) event.detail.work_list = list;
   // The conversation just entered an ODIN session: its project's memory is kept beside the event being sent (ODIN-1020).
   const remembered = chosen?.odin_session
     ? afterSession(chosen, input.transcript_path, (session) => {
@@ -376,9 +390,10 @@ async function main() {
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   const wait = prompt;
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ body }, line] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session }) }), wait ? fetchContext({ auth, offset: now.offset, scope }) : null]);
-  const out = askOut(input.hook_event_name, body, wait ? { line, sent: now.text } : null) ?? (await remembered);
+  const [{ status, body }, here] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company, lost), { auth, wait, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session, lost }) }), wait ? fetchContext({ auth, offset: now.offset, scope, lost }) : null]);
+  const out = askOut(input.hook_event_name, body, wait ? { ...(here ?? { line: null }), sent: now.text } : null) ?? (await remembered);
   if (out) write(JSON.stringify(out));
+  if (prompt && here && status >= 200 && status < 300) answered(input.session_id);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

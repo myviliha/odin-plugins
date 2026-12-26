@@ -86,8 +86,8 @@ test("every prompt carries ODIN's lead, so the person never has to say 'use ODIN
 test("the context line is fetched with the token and the caller's UTC offset, and a dead server is silent", async () => {
   let seen;
   const ok = async (url, init) => ((seen = { url, auth: init.headers.authorization }), { ok: true, json: async () => ({ line: "Project all · Space all" }) });
-  assert.equal(await fetchContext({ api: "https://odin.test/", auth: "tok", fetchImpl: ok, offset: "+05:30" }), "Project all · Space all");
-  assert.deepEqual(seen, { url: "https://odin.test/v1/me/context?utc_offset=%2B05%3A30", auth: "Bearer tok" });
+  assert.deepEqual(await fetchContext({ api: "https://odin.test/", auth: "tok", fetchImpl: ok, offset: "+05:30" }), { line: "Project all · Space all", show: true });
+  assert.deepEqual(seen, { url: "https://odin.test/v1/me/context?prompt=true&utc_offset=%2B05%3A30", auth: "Bearer tok" });
   assert.equal(await fetchContext({ api: "https://odin.test", auth: "tok", fetchImpl: async () => { throw new Error("down"); } }), null, "server down");
   assert.equal(await fetchContext({ api: "https://odin.test", auth: "tok", fetchImpl: async () => ({ ok: false }) }), null, "refused");
   assert.equal(await fetchContext({ api: "https://odin.test", auth: null, fetchImpl: ok }), null, "no token");
