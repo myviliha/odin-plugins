@@ -1,6 +1,6 @@
 # ODIN plugin changelog
 
-## 0.7.39 (2026-12-26)
+## 0.7.40 (2026-12-26)
 
 - One yes covers the work your agent listed, where ODIN has turned it on for your company (ODIN-1061): Claude Code shows the steps when
   the turn ends, and a plain yes in your next message covers those steps and nothing else. ODIN is told which list you were shown. A
@@ -10,6 +10,13 @@
   your agent's context, not even the "ODIN context:" line. The line comes at the start and when a part of it changes. If an answer
   never reached your agent, the next prompt asks for it again; the plugin keeps only the time it asked, on your machine.
 - A helper agent's calls of ODIN's tools are named to ODIN, so a helper is told what it needs and its lead still hears it (ODIN-1063).
+
+## 0.7.39 (2026-12-26)
+
+- The line with your company, project and session no longer goes missing when ODIN answers slowly (ODIN-1070): a slow request is asked a
+  second time, and if ODIN still does not answer, your agent gets this session's last line and is told so. It is read back from the
+  conversation's own transcript, so nothing new is kept on your machine, and a line of another session is never shown.
+- Each step is quicker in a long conversation: the transcript is read from its end, not whole.
 
 ## 0.7.38 (2026-12-26)
 
