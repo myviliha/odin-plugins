@@ -19,6 +19,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { testChange } from "./loosened.mjs";
+import { COMMITS, handRolled, markers, stagedDiff } from "./standard.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
 import { sessionCache } from "./allowed.mjs";
@@ -32,6 +33,9 @@ import { forget, startText } from "./memory.mjs";
 export function slim(input = {}, tool = "") {
   const keep = ["command", "file_path", "notebook_path", "path", "url"];
   const out = Object.fromEntries(Object.entries(input).filter(([k, v]) => keep.includes(k) && typeof v === "string"));
+  // ODIN-930: a standard review's result (which diff, whose role, its findings or the person's words), so ODIN can keep its author
+  // from reviewing it and ask the person before an acceptance. Never a file.
+  if (REVIEWS.test(tool)) for (const k of ["change", "role", "words"]) if (typeof input[k] === "string") out[k] = input[k].slice(0, PROMPT_SENT);
   // ODIN-930: a sub-agent's task (its description and the start of its prompt, the lead's own words, never a file) so ODIN can brief it.
   if (SPAWNS.has(tool)) {
     if (typeof input.description === "string") out.description = input.description.slice(0, 200);
@@ -39,6 +43,8 @@ export function slim(input = {}, tool = "") {
   }
   return out;
 }
+
+const REVIEWS = /odin_review_change$/;
 
 /** The tools that start a sub-agent (ODIN-930), and how much of its prompt is sent. */
 export const SPAWNS = new Set(["Agent", "Task"]);
@@ -51,7 +57,9 @@ export function changed(input, read, exists = existsSync) {
   // ODIN-517: the first file written into a folder that does not exist yet, so the gate can ask before a new service is scaffolded.
   const file = input.tool_name === "Write" ? input.tool_input?.file_path : null;
   const fresh = typeof file === "string" && file && !exists(dirname(file));
-  return { ...(kinds ? { test_change: kinds } : {}), ...(fresh ? { new_folder: true } : {}) };
+  // ODIN-930: a role the edit writes by hand, for ODIN to hold where the design system ships the component.
+  const roles = input.hook_event_name === "PreToolUse" ? handRolled(input.tool_name, input.tool_input ?? {}, read) : null;
+  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {
@@ -84,7 +92,6 @@ export function where(cwd, run = git) {
 /** A shell command that pushes, or commits (earned autonomy, ODIN-541): the files it ships or commits are sent so ODIN can tell what kind
  *  of work it is. They are evidence for the record and for a commit that names no ticket; ODIN never lets a push through on them. */
 const PUSHES = /(?:^|[;&|]\s*|&&\s*)git\s+(?:-[Cc]\s+\S+\s+)*push\b/;
-const COMMITS = /(?:^|[;&|]\s*|&&\s*)git\s+commit\b/;
 /** The most changed files sent with a push. A longer list is cut, and ODIN then never lifts it (it cannot tell what it is). */
 export const MAX_PATHS = 500;
 
@@ -150,6 +157,8 @@ export function placeOf(input, exists = existsSync) {
   else if (typeof t.command === "string") {
     const cd = t.command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*(?:&&|;)/);
     if (cd) dir = resolve(cwd, (cd[1] ?? cd[2] ?? cd[3]).replace(/^~(?=\/|$)/, homedir()));
+    const at = t.command.match(/\bgit\s+-C\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/);
+    if (at) dir = resolve(dir, (at[1] ?? at[2] ?? at[3]).replace(/^~(?=\/|$)/, homedir()));
   }
   while (!exists(dir) && dirname(dir) !== dir) dir = dirname(dir);
   return dir;
@@ -268,7 +277,7 @@ export function folderName(dir, at = {}) {
 }
 
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, cache = NO_CACHE } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, diff = (dir, command) => stagedDiff(dir, command, gitRaw), cache = NO_CACHE } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
@@ -296,16 +305,18 @@ export async function answer(input, { env = process.env, place = where, send = p
   const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
   const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
   const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
+  // ODIN-930: the staged diff a commit would record (also when the same line pushes it), and what tells the repository's kind.
+  const committed = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && COMMITS.test(input.tool_input.command) ? diff(placeOf(input), input.tool_input.command) : null;
   // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
   // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
   // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
   // The key carries the scope, so an allow in one company, project or ODIN session is never reused in another.
   const flagged = changed(input);
-  const cacheable = !pushes && !commits && !SPAWNS.has(input.tool_name) && Object.keys(flagged).length === 0;
-  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null]);
+  const cacheable = !pushes && !commits && !committed && !SPAWNS.has(input.tool_name) && !REVIEWS.test(input.tool_name) && Object.keys(flagged).length === 0;
+  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null, input.agent_id ?? null, at.branch ?? null]);
   const cached = { ...(input.tool_input ?? {}), "odin-scope": scope };
   if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, cached)) return null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...flagged }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}) }, own.odin_session);
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...flagged }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}), agents: true, ...(input.agent_id ? { agent: input.agent_id } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(input), at.root) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {
