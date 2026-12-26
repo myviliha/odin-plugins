@@ -26,7 +26,7 @@ import { conversationHeader } from "./conversation.mjs";
 import { relayed } from "./relay.mjs";
 import { folderHashes, machineId } from "./machine.mjs";
 import { afterSession } from "./memory.mjs";
-import { answered, asking, prune, record, scopeOf, sessionHeader } from "./session.mjs";
+import { answered, asking, prune, record, scopeOf, sessionHeader, stamp } from "./session.mjs";
 import { answers, listed, shownAtStop } from "./worklist.mjs";
 import { lastContextLine, linesBack } from "./transcript.mjs";
 
@@ -334,6 +334,22 @@ export function stateOut(hook, owed, again) {
 }
 
 /**
+ * Before a conversation is compacted (ODIN-1031): ODIN writes where the work stands into the session's journal, and what this prints is
+ * what Claude Code tells the summary to keep. Nothing of the conversation is sent, only its id and project. It never holds the
+ * compaction up: when ODIN does not answer, the summary is told to keep the work itself and to say so to the person. A helper agent's
+ * own compaction changes nothing of the session: its summary keeps the task its lead gave it.
+ */
+export const HELPER_KEEPS = "This is a helper agent's conversation: keep in the summary, word for word, the whole task it was given, its limits, and what it must hand back; then what is done and what is left.";
+export const NOT_SAVED = "ODIN could not save where the work stands before this compaction. Keep in the summary: the goal, the work in progress, what was decided, the person's requests and corrections in their own words, what was checked, what waits for the person, and the next step. Tell the person in one line that ODIN did not save the state. Never write a credential in it.";
+export async function compactOut(input, { session, project = null, send }) {
+  if (input.agent_id) return HELPER_KEEPS;
+  if (!session) return null;
+  const r = await send("/v1/gate/compaction", { session: input.session_id ?? null, project });
+  if (r.status !== 200) return NOT_SAVED;
+  return typeof r.body?.say === "string" && r.body.say ? r.body.say : null;
+}
+
+/**
  * The hook's own budget (ODIN-905): Claude Code kills a hook that runs past its limit (5 seconds, 10 for the prompt) and shows "hook
  * failed, ended without an exit code". The steps can add to more than that on a busy machine or while ODIN deploys (git, the Keychain,
  * the relay, then a direct send), so the hook stops itself first: at the prompt it answers with what it has (the time, and that ODIN
@@ -368,6 +384,15 @@ async function main() {
   } catch {
     return;
   }
+  const conversation = conversationHeader()["Odin-Conversation"];
+  if (input.hook_event_name === "PreCompact") {
+    if (process.env.VILIHA_RECORD === "off") return;
+    const { odin_session: session, project } = scopeOf(input.session_id);
+    if (session && !input.agent_id) late = NOT_SAVED;
+    write(await compactOut(input, { session, project: project ?? process.env.VILIHA_PROJECT ?? null, send: (path, body) => postJson(path, body, { auth: token(), session }) }));
+    return;
+  }
+  if (input.hook_event_name === "UserPromptSubmit") stamp(input.session_id, conversation);
   // The time a turn took, said to the person when it ends: told even when recording is off, since nothing is sent for it.
   const done = stopOut(input.hook_event_name, input.transcript_path ? turnStart(input.transcript_path) : null);
   // The working state is kept before a turn that changed the work ends (ODIN-343), unless recording is off.
@@ -395,7 +420,7 @@ async function main() {
   // The token is read once (the Keychain can take a second each time).
   const auth = token();
   // What this session chose is kept before anything is asked, so the very next prompt and tool call carry it (ODIN-551).
-  const chosen = record(input);
+  const chosen = record(input, { conversation });
   if (input.hook_event_name === "SessionStart") prune();
   const remote = remoteOf(input.cwd ?? process.cwd());
   // The machine and the hashes of the folder and its parents (never a path): a folder the person linked to a project on this machine

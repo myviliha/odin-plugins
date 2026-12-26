@@ -24,8 +24,10 @@ import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
 import { sessionCache } from "./allowed.mjs";
 import { relayed } from "./relay.mjs";
-import { scopeOf, sessionHeader } from "./session.mjs";
+import { carrying } from "./carry.mjs";
+import { scopeOf, sessionHeader, write } from "./session.mjs";
 import { token } from "./stream.mjs";
+import { algorithmSigns } from "./algorithms.mjs";
 import { conversationHeader } from "./conversation.mjs";
 import { forget, startText } from "./memory.mjs";
 
@@ -59,7 +61,9 @@ export function changed(input, read, exists = existsSync) {
   const fresh = typeof file === "string" && file && !exists(dirname(file));
   // ODIN-930: a role the edit writes by hand, for ODIN to hold where the design system ships the component.
   const roles = input.hook_event_name === "PreToolUse" ? handRolled(input.tool_name, input.tool_input ?? {}, read) : null;
-  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(fresh ? { new_folder: true } : {}) };
+  // ODIN-1066: the names of the clear signs of an algorithm in the new code; the code itself is never sent.
+  const signs = input.hook_event_name === "PreToolUse" ? algorithmSigns(input.tool_name, input.tool_input ?? {}) : null;
+  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {
@@ -277,14 +281,18 @@ export function folderName(dir, at = {}) {
 }
 
 /** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, diff = (dir, command) => stagedDiff(dir, command, gitRaw), cache = NO_CACHE } = {}) {
+export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, diff = (dir, command) => stagedDiff(dir, command, gitRaw), cache = NO_CACHE, conversation = conversationHeader()["Odin-Conversation"] } = {}) {
   const project = env.VILIHA_PROJECT || null;
   const at = place(placeOf(input));
   if (input.hook_event_name === "SessionStart") {
-    const own = scopeOf(input.session_id);
+    // ODIN-1030: the same conversation under a new id asks for its ODIN session, before anything can say that it has none.
+    const moved = carrying(input, conversation);
+    const own = moved ? { ...moved.choice, company: null } : scopeOf(input.session_id);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
     const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env) }, own.odin_session);
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env), began: input.source ?? null, ...(moved ? { continues: moved.from } : {}) }, own.odin_session);
+    // ODIN alone decides: a session resumed elsewhere since is not this conversation's any more. With no answer nothing is changed.
+    if (moved && r.status === 200) write(input.session_id, { ...moved.choice, conversation, ...(r.body.carried === false ? { odin_session: null } : {}) });
     if (r.status !== 200) {
       // The person's sign-in no longer holds: what ODIN kept for them here goes (ODIN-1020).
       if (r.status === 401 || r.status === 403) forget(input.transcript_path);
