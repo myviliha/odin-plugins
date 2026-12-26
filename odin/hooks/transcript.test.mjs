@@ -58,10 +58,15 @@ const ask = (fetchImpl, more = {}) => readContext({ api: "https://odin.test", au
 
 test("a slow first ask is followed by a second, and the first answer wins", async () => {
   let calls = 0;
-  assert.deepEqual(await ask((u, o) => (++calls === 1 ? never(u, o) : Promise.resolve(answer("second")))), { line: "second", answered: true });
+  assert.deepEqual(await ask((u, o) => (++calls === 1 ? never(u, o) : Promise.resolve(answer("second")))), { line: "second", show: true, answered: true });
   calls = 0;
-  assert.deepEqual(await ask(async () => (++calls, answer("first"))), { line: "first", answered: true });
+  assert.deepEqual(await ask(async () => (++calls, answer("first"))), { line: "first", show: true, answered: true });
   assert.equal(calls, 1, "a quick answer is asked for once");
+  // ODIN-1062: ODIN counts the line as told once it answered, even when that answer never came.
+  const told = { ok: true, status: 200, json: async () => ({ line: "same", show: false }) };
+  calls = 0;
+  assert.equal((await ask((u, o) => (++calls === 1 ? never(u, o) : Promise.resolve(told)))).show, true, "the second answer is always shown");
+  assert.equal((await ask(async () => told)).show, false, "a first answer keeps what ODIN says");
   calls = 0;
   assert.equal((await ask(async () => (++calls === 1 ? { ok: false, status: 503 } : answer("after a failure")))).line, "after a failure");
 });
@@ -78,7 +83,7 @@ test("ODIN that never answers ends inside the hook's budget; a refusal is an ans
 
 test("the last line is used only when ODIN did not answer, and says so", () => {
   const last = lineOf("S-AAAAAA");
-  assert.deepEqual(replyOf({ line: "new", answered: true }, last, SENT), { line: "new", sent: SENT });
+  assert.deepEqual(replyOf({ line: "new", answered: true }, last, SENT), { line: "new", show: true, sent: SENT });
   assert.equal(replyOf({ line: null, answered: true }, last, SENT).line, null, "refused: signed out or no longer in the session");
   const said = askOut("UserPromptSubmit", {}, replyOf({ line: null, answered: false }, last, SENT)).hookSpecificOutput.additionalContext;
   assert.ok(said.startsWith(`ODIN context: ${last}\n`));

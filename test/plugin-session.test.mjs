@@ -105,7 +105,7 @@ test("the context request carries the session's choice and its folder; one with 
   const url = new URL(seen[0]);
   assert.deepEqual([url.searchParams.get("company"), url.searchParams.get("project"), url.searchParams.get("remote"), url.searchParams.get("session"), url.searchParams.get("utc_offset")], [AVYTRIX, "vela", "git@git.test:a/b.git", "session-aaaa-1", "+07:00"]);
   await fetchContext({ api: "https://odin.test", auth: "t", fetchImpl: ok, offset: "+07:00" });
-  assert.equal(seen[1], "https://odin.test/v1/me/context?utc_offset=%2B07%3A00", "no choice, no folder: the person's default");
+  assert.equal(seen[1], "https://odin.test/v1/me/context?prompt=true&utc_offset=%2B07%3A00", "no choice, no folder: the person's default");
 });
 
 test("the context request names the ODIN session the tools gave the conversation", async () => {

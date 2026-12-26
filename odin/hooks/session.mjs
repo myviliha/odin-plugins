@@ -11,11 +11,11 @@
  * Files not touched for VILIHA_SESSION_KEEP_DAYS (7) are removed. Every function is silent and never throws: without the file the
  * session simply follows its folder. Standard library only.
  */
-import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const SAFE_ID = /^[A-Za-z0-9_-]{8,128}$/;
+export const SAFE_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TOOLS = { switch: "__odin_switch_company", focus: "__odin_set_focus" };
 /** The tools that put a conversation in an ODIN session (`S-XXXXXX`) or take it out; the server checks the id on every request. */
@@ -35,7 +35,7 @@ export function textOf(response) {
 }
 
 /** The first JSON object found in a tool's response, or null. */
-function bodyOf(response) {
+export function bodyOf(response) {
   for (const part of [textOf(response), ...(Array.isArray(response) ? response.map(textOf) : [])]) {
     try {
       const v = JSON.parse(part.trim());
@@ -47,7 +47,7 @@ function bodyOf(response) {
   return null;
 }
 
-const failed = (response) => response?.is_error === true || response?.isError === true || /^error:/i.test(textOf(response).trim());
+export const failed = (response) => response?.is_error === true || response?.isError === true || /^error:/i.test(textOf(response).trim());
 
 /**
  * The choice a tool call made, given the session's earlier one: `{ company, project, focus }` (each null when not chosen), or null
@@ -118,6 +118,35 @@ export function record(input, opts = {}) {
 export function scopeOf(id, opts = {}) {
   const c = read(id, opts);
   return Object.fromEntries(Object.entries({ company: c.odin_session ? null : c.company, project: c.project, focus: c.focus, odin_session: c.odin_session }).filter(([, v]) => v));
+}
+
+const askedOf = (id, env) => (typeof id === "string" && SAFE_ID.test(id) ? join(dir(env), `${id}.asked.json`) : null);
+
+/**
+ * A prompt is about to ask ODIN (ODIN-1062). ODIN tells a conversation each thing once, so it must know when an answer never arrived:
+ * a file that holds only the time stands from before the asking until the answer is here. True when an earlier prompt's still stands.
+ */
+export function asking(id, { env = process.env } = {}) {
+  const file = askedOf(id, env);
+  if (!file) return false;
+  try {
+    const before = existsSync(file);
+    mkdirSync(dir(env), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify({ at: new Date().toISOString() }), { mode: 0o600 });
+    return before;
+  } catch {
+    return false;
+  }
+}
+
+/** ODIN's answer arrived and was handed to the agent. */
+export function answered(id, { env = process.env } = {}) {
+  const file = askedOf(id, env);
+  try {
+    if (file) unlinkSync(file);
+  } catch {
+    // gone already
+  }
 }
 
 /** The header that names the conversation's ODIN session to the server, or none when the id is not one (REQ-DEVICE-GRANTS FR-15). */

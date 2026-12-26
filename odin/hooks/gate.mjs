@@ -312,7 +312,9 @@ export async function answer(input, { env = process.env, place = where, send = p
   // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
   // The key carries the scope, so an allow in one company, project or ODIN session is never reused in another.
   const flagged = changed(input);
-  const cacheable = !pushes && !commits && !committed && !SPAWNS.has(input.tool_name) && !REVIEWS.test(input.tool_name) && Object.keys(flagged).length === 0;
+  // A helper agent's call of an ODIN tool is always named to ODIN, so what it is told is kept apart from its lead's (ODIN-1063).
+  const helper = Boolean(input.agent_id) && /^mcp__.*__odin_\w+$/.test(String(input.tool_name));
+  const cacheable = !helper && !pushes && !commits && !committed && !SPAWNS.has(input.tool_name) && !REVIEWS.test(input.tool_name) && Object.keys(flagged).length === 0;
   const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null, input.agent_id ?? null, at.branch ?? null]);
   const cached = { ...(input.tool_input ?? {}), "odin-scope": scope };
   if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, cached)) return null;
