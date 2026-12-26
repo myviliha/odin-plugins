@@ -12,19 +12,23 @@
  * never a secret) and refuses every call that acts until a fresh answer from the server says they run again, even if the server
  * cannot be reached. A company can also choose that calls that act are refused whenever ODIN cannot be asked (ODIN-1016), which is kept
  * in the same file. At a session's start ODIN's memory of the project is kept in the person's own Claude Code memory (memory.mjs, ODIN-1020). Nothing else is written on this machine, and this file writes nothing itself. Standard library only.
+ * This core knows no agent: an adapter (agents/) turns the agent's own format into an action and ODIN's verdict back (ODIN-1076).
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { agentOf } from "./agents/index.mjs";
+import { printed, within } from "./agents/port.mjs";
+import { DEFAULT_AGENT, received } from "./hook.mjs";
 import { testChange } from "./loosened.mjs";
 import { COMMITS, handRolled, markers, stagedDiff } from "./standard.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
 import { sessionCache } from "./allowed.mjs";
 import { relayed } from "./relay.mjs";
-import { carrying } from "./carry.mjs";
+import { carriedOn } from "./carry.mjs";
 import { scopeOf, sessionHeader, write } from "./session.mjs";
 import { token } from "./stream.mjs";
 import { algorithmSigns } from "./algorithms.mjs";
@@ -55,14 +59,14 @@ export const PROMPT_SENT = 2000;
 /** A test edit that loosens its assertions (ODIN-538), judged here because the code stays on this machine: only the kinds go to the
  *  server (`{ test_change: "swapped-for-weaker" }`), which holds the edit under its `loosened-test` rule level. */
 export function changed(input, read, exists = existsSync) {
-  const kinds = input.hook_event_name === "PreToolUse" ? testChange(input.tool_name, input.tool_input ?? {}, read) : null;
+  const kinds = testChange(input.tool_name, input.tool_input ?? {}, read);
   // ODIN-517: the first file written into a folder that does not exist yet, so the gate can ask before a new service is scaffolded.
   const file = input.tool_name === "Write" ? input.tool_input?.file_path : null;
   const fresh = typeof file === "string" && file && !exists(dirname(file));
   // ODIN-930: a role the edit writes by hand, for ODIN to hold where the design system ships the component.
-  const roles = input.hook_event_name === "PreToolUse" ? handRolled(input.tool_name, input.tool_input ?? {}, read) : null;
+  const roles = handRolled(input.tool_name, input.tool_input ?? {}, read);
   // ODIN-1066: the names of the clear signs of an algorithm in the new code; the code itself is never sent.
-  const signs = input.hook_event_name === "PreToolUse" ? algorithmSigns(input.tool_name, input.tool_input ?? {}) : null;
+  const signs = algorithmSigns(input.tool_name, input.tool_input ?? {});
   return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
 }
 
@@ -250,7 +254,8 @@ export function acts(tool) {
   return !(words.some((w) => READ_WORDS.has(w)) && !words.some((w) => WRITE_WORDS.has(w)));
 }
 
-const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+const deny = (reason) => ({ decision: "deny", reason });
+const tell = (notice) => ({ decision: "allow", notice });
 
 /** What the hook says when the server cannot be asked while the company's agents are stopped: the last reason it gave. */
 export function stillStopped(latch) {
@@ -280,60 +285,60 @@ export function folderName(dir, at = {}) {
   return name && name.length <= 120 ? name : null;
 }
 
-/** What the hook prints for one input, or null to say nothing. */
-export async function answer(input, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, diff = (dir, command) => stagedDiff(dir, command, gitRaw), cache = NO_CACHE, conversation = conversationHeader()["Odin-Conversation"] } = {}) {
+/** ODIN's verdict on one action (agents/port.mjs), or null when there is nothing to say. */
+export async function check(action, { env = process.env, place = where, send = post, latch = fileLatch(), files = changedFiles, staged = stagedFiles, diff = (dir, command) => stagedDiff(dir, command, gitRaw), cache = NO_CACHE, conversation = conversationHeader()["Odin-Conversation"] } = {}) {
   const project = env.VILIHA_PROJECT || null;
-  const at = place(placeOf(input));
-  if (input.hook_event_name === "SessionStart") {
+  const at = place(placeOf(action));
+  if (action.kind === "session-start") {
     // ODIN-1030: the same conversation under a new id asks for its ODIN session, before anything can say that it has none.
-    const moved = carrying(input, conversation);
-    const own = moved ? { ...moved.choice, company: null } : scopeOf(input.session_id);
+    const moved = carriedOn(action, conversation);
+    const own = moved ? { ...moved.choice, company: null } : scopeOf(action.session);
     // Started above the repositories: send theirs, so the session starts in their company and project (ODIN-338).
-    const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(input));
-    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(input.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(input.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env), began: input.source ?? null, ...(moved ? { continues: moved.from } : {}) }, own.odin_session);
+    const remotes = at.remote || own.project || project ? [] : remotesBelow(placeOf(action));
+    const r = await send("/v1/gate/session", { project: own.project ?? project, company: own.company ?? null, remote: at.remote, remotes, plugin: pluginVersion(), folder: folderName(action.cwd ?? process.cwd(), at), machine: machineId(env), host: hostName(), folders: folderHashes(action.cwd ?? process.cwd(), { home: at.home, tmp: at.tmp }), timezone: machineTimezone(env), began: action.began, ...(moved ? { continues: moved.from } : {}) }, own.odin_session);
     // ODIN alone decides: a session resumed elsewhere since is not this conversation's any more. With no answer nothing is changed.
-    if (moved && r.status === 200) write(input.session_id, { ...moved.choice, conversation, ...(r.body.carried === false ? { odin_session: null } : {}) });
+    if (moved && r.status === 200) write(action.session, { ...moved.choice, conversation, ...(r.body.carried === false ? { odin_session: null } : {}) });
     if (r.status !== 200) {
       // The person's sign-in no longer holds: what ODIN kept for them here goes (ODIN-1020).
-      if (r.status === 401 || r.status === 403) forget(input.transcript_path);
+      if (r.status === 401 || r.status === 403) forget(action.transcript);
       const stopped = binding(latch.read());
-      if (stopped) return { systemMessage: `ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.` };
-      if (refuses(latch.read())) return { systemMessage: notChecked(r.status) };
-      return r.status === 0 ? { systemMessage: "ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions." } : null;
+      if (stopped) return tell(`ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.`);
+      if (refuses(latch.read())) return tell(notChecked(r.status));
+      return r.status === 0 ? tell("ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions.") : null;
     }
     // Setup not finished (ODIN-136): the person sees it too, at every session's start until it is done or snoozed.
     const notice = r.body.notice?.say;
-    return { ...(notice ? { systemMessage: notice } : {}), hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: startText(r.body, input.transcript_path, env) } };
+    return { decision: "allow", ...(notice ? { notice } : {}), context: startText(r.body, action.transcript, env) };
   }
-  if (input.hook_event_name !== "PreToolUse") return null;
-  if (LOCAL_READS.has(input.tool_name)) return null;
+  if (action.kind !== "before-action") return null;
+  if (LOCAL_READS.has(action.tool_name)) return null;
   // The company and project this session chose for itself (ODIN-551), then VILIHA_PROJECT (a machine-wide default), then its folder's.
-  const own = scopeOf(input.session_id);
+  const own = scopeOf(action.session);
   // The files a push would ship, or a commit would record (ODIN-541): what decides the kind of work for earned autonomy.
-  const pushes = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && PUSHES.test(input.tool_input.command);
-  const commits = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && !pushes && COMMITS.test(input.tool_input.command);
-  const paths = pushes ? files(placeOf(input)) : commits ? staged(placeOf(input)) : null;
+  const pushes = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && PUSHES.test(action.tool_input.command);
+  const commits = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && !pushes && COMMITS.test(action.tool_input.command);
+  const paths = pushes ? files(placeOf(action)) : commits ? staged(placeOf(action)) : null;
   // ODIN-930: the staged diff a commit would record (also when the same line pushes it), and what tells the repository's kind.
-  const committed = input.tool_name === "Bash" && typeof input.tool_input?.command === "string" && COMMITS.test(input.tool_input.command) ? diff(placeOf(input), input.tool_input.command) : null;
+  const committed = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && COMMITS.test(action.tool_input.command) ? diff(placeOf(action), action.tool_input.command) : null;
   // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
   // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
   // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
   // The key carries the scope, so an allow in one company, project or ODIN session is never reused in another.
-  const flagged = changed(input);
+  const flagged = changed(action);
   // A helper agent's call of an ODIN tool is always named to ODIN, so what it is told is kept apart from its lead's (ODIN-1063).
-  const helper = Boolean(input.agent_id) && /^mcp__.*__odin_\w+$/.test(String(input.tool_name));
-  const cacheable = !helper && !pushes && !commits && !committed && !SPAWNS.has(input.tool_name) && !REVIEWS.test(input.tool_name) && Object.keys(flagged).length === 0;
-  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null, input.agent_id ?? null, at.branch ?? null]);
-  const cached = { ...(input.tool_input ?? {}), "odin-scope": scope };
-  if (cacheable && !binding(latch.read()) && cache.seen(input.tool_name, cached)) return null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: input.session_id ?? null, source: "claude-code", tool_name: input.tool_name, tool_input: { ...slim(input.tool_input, input.tool_name), ...flagged }, tool_use_id: input.tool_use_id ?? null, ...(paths ? { paths } : {}), agents: true, ...(input.agent_id ? { agent: input.agent_id } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(input), at.root) }, own.odin_session);
+  const helper = Boolean(action.helper) && /^mcp__.*__odin_\w+$/.test(String(action.tool_name));
+  const cacheable = !helper && !pushes && !commits && !committed && !SPAWNS.has(action.tool_name) && !REVIEWS.test(action.tool_name) && Object.keys(flagged).length === 0;
+  const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null, action.helper, at.branch ?? null]);
+  const cached = { ...(action.tool_input ?? {}), "odin-scope": scope };
+  if (cacheable && !binding(latch.read()) && cache.seen(action.tool_name, cached)) return null;
+  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: action.session, source: action.agent, tool_name: action.tool_name, tool_input: { ...slim(action.tool_input, action.tool_name), ...flagged }, tool_use_id: action.call, ...(paths ? { paths } : {}), agents: true, ...(action.helper ? { agent: action.helper } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(action), at.root) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {
     const stopped = binding(latch.read());
-    if (stopped && acts(input.tool_name)) return deny(stillStopped(stopped));
-    if (refuses(latch.read()) && acts(input.tool_name)) return deny(notChecked(r.status));
-    return r.status === 0 ? { systemMessage: `ODIN could not be reached: ${input.tool_name} ran without the gate's check.` } : null;
+    if (stopped && acts(action.tool_name)) return deny(stillStopped(stopped));
+    if (refuses(latch.read()) && acts(action.tool_name)) return deny(notChecked(r.status));
+    return r.status === 0 ? tell(`ODIN could not be reached: ${action.raw_name} ran without the gate's check.`) : null;
   }
   // One entry per company, from the company the server names: another company's "running" never lifts this one's stop.
   if (typeof r.body.agents_stopped === "boolean") {
@@ -345,21 +350,30 @@ export async function answer(input, { env = process.env, place = where, send = p
   // The server's notice about the call (ODIN-686: "NO SESSION: ..." when the conversation has none), told to the person and the agent
   // in the server's own words.
   const notice = typeof r.body.notice === "string" && r.body.notice ? r.body.notice : null;
-  const told = notice ? { systemMessage: notice } : {};
+  const told = notice ? { notice } : {};
   // An allow with a reason goes ahead and tells the agent (a colleague on the same file, ODIN-469; a steer); it grants nothing, so
-  // Claude Code's own permissions still apply.
+  // the agent's own permissions still apply.
   // ODIN-930: a sub-agent starts with ODIN's brief (the session, the working state, the rules for its task, how workers work) added
   // to its prompt, so it knows what its lead knows without the lead having to write it all.
   if (r.body.decision === "allow" && typeof r.body.brief === "string" && r.body.brief) {
-    const briefed = withBrief(input.tool_input, r.body.brief);
-    if (briefed) return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", permissionDecisionReason: "ODIN added its context for the sub-agent (ODIN-930).", updatedInput: briefed } };
+    const briefed = withBrief(action.tool_input, r.body.brief);
+    if (briefed) return { ...told, decision: "allow", reason: "ODIN added its context for the sub-agent (ODIN-930).", rewrite: briefed };
   }
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
-    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(input.tool_name, cached);
-    return say ? { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: say } } : null;
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(action.tool_name, cached);
+    return say ? { ...told, decision: "allow", context: say } : null;
   }
-  return { ...told, hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: r.body.decision === "ask" ? "ask" : "deny", permissionDecisionReason: r.body.reason } };
+  return { ...told, decision: r.body.decision === "ask" ? "ask" : "deny", reason: r.body.reason };
+}
+
+/** What the hook prints for one input of an agent, or null to say nothing: its adapter reads it and prints ODIN's verdict. */
+export async function answer(input, { agent = DEFAULT_AGENT, ...deps } = {}) {
+  const adapter = agentOf(agent);
+  const action = adapter?.parse(input);
+  if (!action) return null;
+  const verdict = await check(action, deps);
+  return adapter.render(within(verdict, adapter.capabilities), action);
 }
 
 /** No reuse: what `answer` uses unless the hook's own run passes the session cache (ODIN-518), so every other caller asks each time. */
@@ -374,37 +388,29 @@ export function withBrief(toolInput, brief) {
 
 /** Installed but not signed in (a GitHub marketplace install skips the installer's token step): say so once, at the session's start,
  *  to the person and to the agent, instead of staying silent (2026-11-21: a whole night of work went past the gate unnoticed). */
-export function signedOut(input, env = process.env) {
-  if (input.hook_event_name !== "SessionStart") return null;
+export function signedOut(input, env = process.env, agent = DEFAULT_AGENT) {
+  const adapter = agentOf(agent);
+  const action = adapter?.parse(input);
+  if (action?.kind !== "session-start") return null;
   const api = (env.VILIHA_API ?? "https://api.viliha.com").replace(/\/+$/, "");
   const say = `ODIN is installed but not signed in, so the gate is off: nothing checks this session's edits or records its work. Sign in with: curl -fsSL ${api}/install | sh (it asks for your ODIN token), then start a new session.`;
-  return { systemMessage: say, hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: `${say} Until then, call odin_recall and odin_ask yourself before working, and tell the person once.` } };
+  return adapter.render({ decision: "allow", notice: say, context: `${say} Until then, call odin_recall and odin_ask yourself before working, and tell the person once.` }, action);
 }
 
-async function main() {
-  let raw = "";
-  for await (const chunk of process.stdin) raw += chunk;
-  let input;
-  try {
-    input = JSON.parse(raw || "{}");
-  } catch {
-    return;
-  }
+async function main(agent = DEFAULT_AGENT) {
+  const got = await received(agent);
+  if (!got) return;
   const auth = token();
-  if (!auth) {
-    const out = signedOut(input);
-    if (out) process.stdout.write(JSON.stringify(out));
-    return;
-  }
+  const say = (out) => out && process.stdout.write(printed(out));
+  if (!auth) return void say(signedOut(got.raw, process.env, agent));
   // Through the relay's open connection when it answers, else directly (research/LOCAL-EDGE-2026-11-21.md).
   const conversation = conversationHeader()["Odin-Conversation"];
   // The ODIN session goes on every call, through the relay or directly (ODIN-686).
-  const out = await answer(input, { cache: sessionCache(input.session_id), send: (path, body, session) => relayed(path, body, { auth, conversation, session, direct: () => post(path, body, { auth, session }) }) });
-  if (out) process.stdout.write(JSON.stringify(out));
+  say(await answer(got.raw, { agent, cache: sessionCache(got.action.session), send: (path, body, session) => relayed(path, body, { auth, conversation, session, direct: () => post(path, body, { auth, session }) }) }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().finally(() => process.exit(0));
+  main(process.argv[2]).finally(() => process.exit(0));
 }
 
 /** ODIN-933: the machine's timezone (an IANA name), so a person with none yet gets theirs; ODIN never replaces one they chose. */

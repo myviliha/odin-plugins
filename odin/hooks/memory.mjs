@@ -80,5 +80,5 @@ export async function afterSession(chosen, transcriptPath, ask, env = process.en
   if (r?.status !== 200) return null;
   if (r.body?.forget === true) forget(transcriptPath);
   const file = keep(transcriptPath, r.body?.memory, env);
-  return file ? { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: `ODIN: this session's project memory is in ${file}: how this person works, the project's rules and where things are. Read it before the first task; ODIN keeps it, never edit it.` } } : null;
+  return file ? `ODIN: this session's project memory is in ${file}: how this person works, the project's rules and where things are. Read it before the first task; ODIN keeps it, never edit it.` : null;
 }

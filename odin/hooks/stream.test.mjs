@@ -1,4 +1,5 @@
 // The working-state reminder (ODIN-343): said inside the turn after a commit, push or merge; the Stop hook is only the fallback.
+import { claudeCode } from "./agents/claude-code.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { stateOwed, stateOut, workOut, lateOut, deadline, write, BUDGET_MS, askOut, eventsBody, fetchContext } from "./stream.mjs";
@@ -10,7 +11,8 @@ import { join } from "node:path";
 const line = (o) => JSON.stringify(o);
 const user = line({ type: "user", message: { content: "do it" } });
 const tool = (name, input = {}) => line({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
-const read = (...l) => () => l.join("\n");
+const read = (...l) => ({ read: () => l.join("\n") });
+const after = (tool_name, tool_input = {}, hook_event_name = "PostToolUse") => claudeCode.parse({ hook_event_name, tool_name, tool_input });
 
 test("a commit without the working state is owed, and with it is not", () => {
   assert.equal(stateOwed("x", read(user, tool("Bash", { command: "git commit -m a" }))), true);
@@ -19,34 +21,31 @@ test("a commit without the working state is owed, and with it is not", () => {
 });
 
 test("the reminder comes after work, as context and not as a block", () => {
-  const out = workOut("PostToolUse", { tool_name: "Bash", tool_input: { command: "git push origin x" } }, false);
-  assert.equal(out.hookSpecificOutput.hookEventName, "PostToolUse");
-  assert.match(out.hookSpecificOutput.additionalContext, /odin_update_working_state/);
-  assert.equal(out.decision, undefined);
+  const out = workOut(after("Bash", { command: "git push origin x" }), false);
+  assert.match(out, /odin_update_working_state/);
 });
 
 test("no reminder for other commands, other hooks or a state already kept", () => {
-  assert.equal(workOut("PostToolUse", { tool_name: "Bash", tool_input: { command: "ls" } }, false), null);
-  assert.equal(workOut("Stop", { tool_name: "Bash", tool_input: { command: "git push" } }, false), null);
-  assert.equal(workOut("PostToolUse", { tool_name: "Bash", tool_input: { command: "git push" } }, true), null);
+  assert.equal(workOut(after("Bash", { command: "ls" }), false), null);
+  assert.equal(workOut(after("Bash", { command: "git push" }, "Stop"), false), null);
+  assert.equal(workOut(after("Bash", { command: "git push" }), true), null);
   // ODIN-990: the turn's first edit is said once; a later one, or any edit once the state is kept, is not
-  assert.match(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, false, 1).hookSpecificOutput.additionalContext, /odin_update_working_state/);
-  assert.equal(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, false, 2), null);
-  assert.equal(workOut("PostToolUse", { tool_name: "Edit", tool_input: {} }, true, 1), null);
+  assert.match(workOut(after("Edit", {}), false, 1), /odin_update_working_state/);
+  assert.equal(workOut(after("Edit", {}), false, 2), null);
+  assert.equal(workOut(after("Edit", {}), true, 1), null);
 });
 
 test("the Stop hook still holds once when the state is owed and nothing reminded", () => {
-  assert.equal(stateOut("Stop", true, false).decision, "block");
-  assert.equal(stateOut("Stop", true, true), null);
+  assert.match(stateOut(true, false), /odin_update_working_state/);
+  assert.equal(stateOut(true, true), null);
 });
 
 // ODIN-905: the hook stops itself before Claude Code's limit, and the prompt still hears the time and that ODIN was not reached.
 test("the prompt hook has a budget under Claude Code's limit and answers when it runs out", async () => {
   assert.ok(BUDGET_MS < 5000, "under the 5 second limit of every hook");
-  const out = JSON.parse(lateOut("UserPromptSubmit", "22 Dec 12:14 (UTC+07:00)"));
-  assert.match(out.hookSpecificOutput.additionalContext, /ODIN could not be reached/);
-  assert.match(out.hookSpecificOutput.additionalContext, /22 Dec 12:14/);
-  assert.equal(lateOut("PostToolUse", "x"), null, "only the prompt answers late");
+  const out = lateOut("22 Dec 12:14 (UTC+07:00)");
+  assert.match(out, /ODIN could not be reached/);
+  assert.match(out, /22 Dec 12:14/);
   let ended = false;
   deadline(10, () => (ended = true));
   await new Promise((r) => setTimeout(r, 30));
@@ -59,12 +58,12 @@ test("the prompt hook has a budget under Claude Code's limit and answers when it
 
 // ODIN-1062: ODIN tells a conversation each thing once; the server decides, and the hook adds nothing when nothing changed.
 test("a prompt after which nothing changed adds nothing at all", async () => {
-  const said = (r) => askOut("UserPromptSubmit", {}, r)?.hookSpecificOutput.additionalContext;
+  const said = (r) => askOut({}, r) ?? undefined;
   assert.equal(said({ line: "Project Fleet", show: false, sent: "x" }), undefined);
   assert.match(said({ line: "Project Fleet", show: true, sent: "x" }), /^ODIN context: Project Fleet\n/);
   assert.match(said({ line: null, sent: "x" }), /could not be reached/, "an outage is still said");
-  const more = askOut("UserPromptSubmit", { updates: "Eric handed you FLT-7" }, { line: "Project Fleet", show: false, sent: "x" });
-  assert.equal(more.hookSpecificOutput.additionalContext, "Eric handed you FLT-7", "what is new comes without the line");
+  const more = askOut({ updates: "Eric handed you FLT-7" }, { line: "Project Fleet", show: false, sent: "x" });
+  assert.equal(more, "Eric handed you FLT-7", "what is new comes without the line");
 
   const from = (body) => fetchContext({ api: "https://odin.test", auth: "t", offset: "+07:00", fetchImpl: async () => ({ ok: true, json: async () => body }) });
   assert.deepEqual(await from({ line: "Project Fleet", show: false }), { line: "Project Fleet", show: false });

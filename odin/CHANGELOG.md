@@ -1,5 +1,11 @@
 # ODIN plugin changelog
 
+## 0.7.42 (2026-12-27)
+
+- Nothing changes in Claude Code. Inside, the hooks are now one part that knows no agent and one small adapter for Claude Code
+  (ODIN-1076), so other AI agents can be added without changing the checks. An agent that cannot hold an action for you will have it
+  refused, and will be told to ask you.
+
 ## 0.7.41 (2026-12-27)
 
 - A conversation stays in its ODIN session when Claude Code gives it a new id (ODIN-1030): when you send it to the background, and when

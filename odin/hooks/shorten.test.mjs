@@ -1,3 +1,4 @@
+import { claudeCode } from "./agents/claude-code.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +19,7 @@ const rules = {
   ],
 };
 const run = [...Array.from({ length: 200 }, (_, i) => `fine ${i} with some words after it`), "warning: one thing", "done"].join("\n");
-const call = (stdout, more = {}) => ({ hook_event_name: "PostToolUse", tool_name: "Bash", session_id: "session-12345678", tool_use_id: "toolu_1", tool_input: { command: "run-checks all" }, tool_response: { stdout, stderr: "", interrupted: false, isImage: false }, ...more });
+const call = (stdout, more = {}) => claudeCode.parse({ hook_event_name: "PostToolUse", tool_name: "Bash", session_id: "session-12345678", tool_use_id: "toolu_1", tool_input: { command: "run-checks all" }, tool_response: { stdout, stderr: "", interrupted: false, isImage: false }, ...more });
 const setup = () => ({ VILIHA_OUTPUTS_DIR: join(mkdtempSync(join(tmpdir(), "odin-short-")), "outputs"), VILIHA_SESSIONS_DIR: mkdtempSync(join(tmpdir(), "odin-sessions-")) });
 /** A server that answers `said` to the question, recording what it was asked and told. */
 const server = (said = { on: true, rules }) => {
@@ -30,7 +31,7 @@ const server = (said = { on: true, rules }) => {
 test("while ODIN says it is on, the agent reads what was found, can read the full output, and ODIN is sent counts only", async () => {
   const env = setup();
   const s = server();
-  const out = (await answer(call(run), { env, send: s.send })).hookSpecificOutput.updatedToolOutput;
+  const out = (await answer(call(run), { env, send: s.send })).output;
   assert.ok(out.stdout.length < run.length * 0.8);
   assert.match(out.stdout, /warning: one thing/);
   assert.match(out.stdout, /left out 200 lines that said nothing/);
@@ -126,7 +127,7 @@ test("a search with nothing cut says so, and what was covered is sent as totals"
   const s = server({ on: true, seen: true, rules: { ...search, kinds: [{ ...search.kinds[0], group: { ...search.kinds[0].group, cap: 1000 } }] } });
   assert.equal(await answer(call("tiny"), { env, send: s.send }), null);
   const stdout = hits(100);
-  const out = (await answer(call(stdout, { tool_input: { command: "look let" } }), { env, send: s.send })).hookSpecificOutput.updatedToolOutput.stdout;
+  const out = (await answer(call(stdout, { tool_input: { command: "look let" } }), { env, send: s.send })).output.stdout;
   assert.match(out, /\[ODIN wrote each repeated path once and left nothing out\. Full output: /);
   assert.ok(out.includes("  100:  let x99 = 99;"));
   assert.deepEqual(s.calls.at(-1), { path: "/v1/gate/shorten/seen", body: { outputs: 2, chars: stdout.length + 4, covered: stdout.length } });
