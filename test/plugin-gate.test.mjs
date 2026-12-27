@@ -159,7 +159,7 @@ test("an edit that loosens a test sends the server its kind and never the code (
   assert.deepEqual(seen[0].payload.tool_input, { file_path: "/w/app/src/cart.test.ts", test_change: "swapped-for-weaker" });
   assert.ok(!JSON.stringify(seen[0].payload).includes("toBeTruthy"), "no assertion text leaves the machine");
   const clean = [];
-  await answer({ ...input, tool_input: { ...input.tool_input, new_string: "expect(a).toBe(2);" } }, { env: {}, place, send: replying(200, { decision: "allow" }, clean) });
+  await answer({ ...input, tool_input: { ...input.tool_input, new_string: "expect(a).toBe(1);\nexpect(b).toBe(2);" } }, { env: {}, place, send: replying(200, { decision: "allow" }, clean) });
   assert.deepEqual(clean[0].payload.tool_input, { file_path: "/w/app/src/cart.test.ts" }, "a stricter edit adds nothing");
   const code = [];
   await answer({ ...input, tool_input: { ...input.tool_input, file_path: "/w/app/src/cart.ts" } }, { env: {}, place, send: replying(200, { decision: "allow" }, code) });

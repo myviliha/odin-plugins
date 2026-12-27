@@ -23,6 +23,7 @@ import { agentOf } from "./agents/index.mjs";
 import { printed, within } from "./agents/port.mjs";
 import { DEFAULT_AGENT, received } from "./hook.mjs";
 import { testChange } from "./loosened.mjs";
+import { testSigns } from "./testguard.mjs";
 import { COMMITS, handRolled, markers, stagedDiff } from "./standard.mjs";
 import { folderHashes, hostName, machineId } from "./machine.mjs";
 import { binding, fileLatch, record, recordChoice, refuses } from "./latch.mjs";
@@ -68,7 +69,9 @@ export function changed(input, read, exists = existsSync) {
   const roles = handRolled(input.tool_name, input.tool_input ?? {}, read);
   // ODIN-1066: the names of the clear signs of an algorithm in the new code; the code itself is never sent.
   const signs = algorithmSigns(input.tool_name, input.tool_input ?? {});
-  return { ...(kinds ? { test_change: kinds } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
+  // ODIN-776: a test skipped, run alone or removed, or an expected value changed: its name only.
+  const weak = testSigns(input.tool_name, input.tool_input ?? {}, read);
+  return { ...(kinds ? { test_change: kinds } : {}), ...(weak ? { test_signs: weak } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {
