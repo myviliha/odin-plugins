@@ -128,7 +128,19 @@ export function scopeOf(id, opts = {}) {
   return Object.fromEntries(Object.entries({ company: c.odin_session ? null : c.company, project: c.project, focus: c.focus, odin_session: c.odin_session }).filter(([, v]) => v));
 }
 
-const askedOf = (id, env) => (typeof id === "string" && SAFE_ID.test(id) ? join(dir(env), `${id}.asked.json`) : null);
+/** When this session last chose its company, project or ODIN session, in milliseconds; 0 when it chose nothing. */
+export function chosenAt(id, { env = process.env } = {}) {
+  try {
+    return Date.parse(JSON.parse(readFileSync(fileOf(id, env), "utf8")).at) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Where it is kept how far this conversation's replies were counted (usage.mjs), or a helper's of it. */
+export const usedOf = (id, helper, env = process.env) => (typeof id === "string" && SAFE_ID.test(id) ? join(dir(env), `${id}${helper ? `.${helper}` : ""}.used.json`) : null);
+
+const askedOf =(id, env) => (typeof id === "string" && SAFE_ID.test(id) ? join(dir(env), `${id}.asked.json`) : null);
 
 /**
  * A prompt is about to ask ODIN (ODIN-1062). ODIN tells a conversation each thing once, so it must know when an answer never arrived:
