@@ -67,6 +67,8 @@ export const claudeCode = Object.freeze({
     }
     if (line?.type !== "assistant") return null;
     const calls = Array.isArray(content) ? content.filter((b) => b?.type === "tool_use").map((b) => ({ tool: toolOf(b.name), tool_name: String(b.name ?? ""), tool_input: b.input ?? {} })) : [];
-    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls };
+    // Claude Code writes its own notices as answers of "<synthetic>", which is no model.
+    const model = typeof line.message?.model === "string" && !line.message.model.startsWith("<") ? line.message.model : null;
+    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model };
   },
 });

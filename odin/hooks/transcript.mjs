@@ -47,6 +47,23 @@ export function* linesBack(path, { block = BLOCK, max = Infinity } = {}) {
   }
 }
 
+/** How far back the model's name is looked for: its last answer is among the newest lines, and every checked call waits for this. */
+const MODEL_LOOK_BACK = 1024 * 1024;
+
+/** The name of the model that gave the last answer, for the audit (ODIN-756), or null: only the name leaves this machine. */
+export function modelNow(path, entry = agentOf("claude-code").entry, lines = (p) => linesBack(p, { max: MODEL_LOOK_BACK })) {
+  if (!path) return null;
+  try {
+    for (const text of lines(path)) {
+      const model = entry(JSON.parse(text))?.model;
+      if (model) return model;
+    }
+  } catch {
+    // no transcript to read
+  }
+  return null;
+}
+
 /**
  * The context line ODIN last gave this ODIN session, with this prompt's time, or null. Only a line this plugin's own prompt hook added
  * counts, never the same words in a message or a tool's answer, and only one that names `session`: a session never changes company or

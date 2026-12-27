@@ -2,7 +2,7 @@
 // through the real gate, each in the agent's own format. SAMPLES holds only that format: how the agent says what it is about to do,
 // and how its answer is read back. An agent in the registry with no samples fails here.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -26,7 +26,7 @@ const claudeShaped = (names) => ({
   compact: { hook_event_name: "PreCompact", session_id: "c1", cwd: "/w/app" },
   file: {
     person: { type: "user", timestamp: "2026-01-01T00:00:00Z", message: { content: "fix it" } },
-    agent: { type: "assistant", message: { content: [{ type: "text", text: "Done." }, { type: "tool_use", name: names.edit, input: {} }] } },
+    agent: { type: "assistant", message: { model: "model-1", content: [{ type: "text", text: "Done." }, { type: "tool_use", name: names.edit, input: {} }] } },
     odin: { type: "attachment", attachment: { type: "hook_additional_context", hookEvent: "UserPromptSubmit", content: ["ODIN context: Fleet"] } },
     other: { type: "user", message: { content: [{ type: "tool_result", content: "x" }] } },
   },
@@ -79,6 +79,7 @@ for (const adapter of AGENTS) {
     const of = (name) => adapter.entry(s.file[name]);
     assert.deepEqual([of("person").who, of("person").text], ["person", "fix it"]);
     assert.deepEqual([of("agent").who, of("agent").text, of("agent").calls.map((c) => c.tool)], ["agent", "Done.", ["edit"]]);
+    assert.equal(of("agent").model, "model-1");
     assert.deepEqual([of("odin").who, of("odin").text], ["odin", ["ODIN context: Fleet"]]);
     for (const none of [of("other"), adapter.entry(null), adapter.entry({})]) assert.equal(none, null);
   });
@@ -99,6 +100,16 @@ for (const adapter of AGENTS) {
     assert.equal(seen[0].body.tool_input.command, "ls");
     assert.equal(seen[1].body.tool_input.file_path, "/w/app/a.ts");
     assert.ok(!JSON.stringify(seen).includes("SECRET"));
+  });
+
+  it("the gate is told the model that acts, and none for a helper agent (ODIN-756)", async () => {
+    const transcript = join(mkdtempSync(join(tmpdir(), "odin-model-")), "t.jsonl");
+    writeFileSync(transcript, `${JSON.stringify(s.file.agent)}\n`);
+    const seen = [];
+    await run(adapter.id, { ...s.command, transcript_path: transcript }, yes({ decision: "allow" }), { seen });
+    await run(adapter.id, { ...s.command, transcript_path: transcript, agent_id: "h1" }, yes({ decision: "allow" }), { seen });
+    await run(adapter.id, s.command, yes({ decision: "allow" }), { seen });
+    assert.deepEqual(seen.map((x) => x.body.model), ["model-1", undefined, undefined]);
   });
 
   it("a read of a file is not asked about", async () => {
