@@ -23,6 +23,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentOf } from "./agents/index.mjs";
+import { sessionCache } from "./allowed.mjs";
 import { conversationHeader } from "./conversation.mjs";
 import { DEFAULT_AGENT, received, rendered } from "./hook.mjs";
 import { relayed } from "./relay.mjs";
@@ -372,6 +373,8 @@ async function main(agent = DEFAULT_AGENT) {
     return;
   }
   if (prompt) stamp(action.session, conversation);
+  // A failed action is asked about again, so ODIN can see an agent that repeats it (ODIN-747).
+  if (action.kind === "after-action" && !action.ok) sessionCache(action.session).drop(action.tool_name, action.tool_input);
   // The time a turn took, said to the person when it ends: told even when recording is off, since nothing is sent for it.
   const done = stop && action.transcript ? stopOut(turnStart(action.transcript, { entry })) : null;
   // The working state is kept before a turn that changed the work ends (ODIN-343), unless recording is off.

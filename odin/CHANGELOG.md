@@ -1,5 +1,10 @@
 # ODIN plugin changelog
 
+## 0.7.44 (2026-12-27)
+
+- When a command or an edit fails, the next try of it is checked with ODIN again instead of using the answer of a moment ago
+  (ODIN-747). ODIN can then notice an agent that repeats the same failing step and pause it for you. Nothing new is sent or kept.
+
 ## 0.7.43 (2026-12-27)
 
 - ODIN counts what your agent uses (ODIN-747): for each reply the name of the model, its token counts, the time and the reply's id, read
