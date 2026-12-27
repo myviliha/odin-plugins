@@ -49,6 +49,15 @@ test("counts Claude Code does not give, or gives wrongly, are none; its own noti
   assert.deepEqual(usageOf({ kind: "stop", transcript }, claudeCode), [{ id: "m1", input: 0, output: 0, cache_read: 1000, cache_write: 70, cache_write_hour: 0, speed: "standard", model: "claude-opus-5-6", at: AT }]);
 });
 
+test("totals written as zero are read from the reply's passes, each counted", () => {
+  const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+  const pass = { input_tokens: 2, output_tokens: 10, cache_read_input_tokens: 100, cache_creation_input_tokens: 9, cache_creation: { ephemeral_1h_input_tokens: 7 } };
+  const { transcript } = conversation([person(), reply("m1", {}, { ...zero, iterations: [pass, pass] }), reply("m2", {}, { iterations: [] })]);
+  const [m2, m1] = usageOf({ kind: "stop", transcript }, claudeCode);
+  assert.deepEqual([m1.input, m1.output, m1.cache_read, m1.cache_write, m1.cache_write_hour], [4, 20, 200, 4, 14]);
+  assert.equal(m2.output, 40);
+});
+
 test("a turn's end goes back over the prompt before it, whose turn may have been interrupted", () => {
   const { transcript } = conversation([person(), reply("m1"), person(), reply("m2"), person(), reply("m3")]);
   assert.deepEqual(ids({ kind: "stop", transcript }), ["m3", "m2"]);
