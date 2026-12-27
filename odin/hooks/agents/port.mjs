@@ -36,8 +36,9 @@
  *   text        what was said; for odin, the pieces it added
  *   calls       the agent's tool calls: tool, tool_name and tool_input as in an action
  *   model       the name of the model that answered; null when the agent does not say
- *   used        the reply's tokens: its id, input (not from the cache), output, cache_read, cache_write (kept for minutes),
- *               cache_write_hour (kept for an hour) and speed (standard, fast); null when the agent does not say, never a guess
+ *   used        what the reply used, a list with one for each pass of a model: its id, the model's name, input (not from the cache),
+ *               output, cache_read, cache_write (kept for minutes), cache_write_hour (kept for an hour) and speed (standard, fast);
+ *               empty when the agent does not say, never a guess
  *
  * Where the agent keeps its helpers' conversations, from `helpers(transcript)`: folder, prefix and suffix, a helper's file being
  * prefix, its id, suffix; null when it keeps none.

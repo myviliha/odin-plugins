@@ -407,6 +407,8 @@ async function main(agent = DEFAULT_AGENT) {
   const scope = { ...scopeOf(action.session), session: action.session, remote, machine: folders ? machineId() : null, folders };
   // Whether the last prompt's answer never arrived (the hook ran out of time, ODIN was away): what it said is then told again.
   const lost = prompt && Boolean(auth) && asking(action.session);
+  // What the replies since the last action used (ODIN-747): the model's name and numbers only.
+  const usage = usageOf(action, adapter, { recording });
   if (!recording) {
     // Recording paused: the prompt still hears who and where it is.
     const here = prompt ? await readContext({ auth, offset: now.offset, scope, lost }) : null;
@@ -419,8 +421,6 @@ async function main(agent = DEFAULT_AGENT) {
   // Which list the person was shown before this prompt: ODIN alone decides whether the prompt is a yes to it.
   const list = answers(action);
   if (list) event.detail.work_list = list;
-  // What the latest replies used (ODIN-747): the model's name and numbers only.
-  const usage = usageOf(action, adapter);
   // The conversation just entered an ODIN session: its project's memory is kept beside the event being sent (ODIN-1020).
   const remembered = chosen?.odin_session
     ? afterSession(chosen, action.transcript, (session) => {

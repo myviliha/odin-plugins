@@ -15,26 +15,30 @@ const TOOL = { Bash: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", 
 const textIn = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
 const toolOf = (name) => (typeof name !== "string" ? null : Object.hasOwn(TOOL, name) ? TOOL[name] : name.startsWith("mcp__") ? "mcp-call" : "other");
 const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
-/** A reply's tokens (ODIN-747). Claude Code writes one reply as several lines with one id and the same counts. Its passes hold what was
- *  used; the totals above them agree, but now and then are written as zero. */
-function usedBy(message) {
+/** A model's own name, without the folder or account a local or hosted one is written with. */
+const nameOf = (model) => model.split(/[\\/]/).pop();
+/** A reply's tokens (ODIN-747), for each pass of a model: a provider prices every pass by itself. Claude Code writes one reply as several
+ *  lines with one id and the same counts. Its passes hold what was used; the totals above them agree, but now and then are zero. */
+function usedBy(message, model) {
   const u = message?.usage;
-  if (!u || typeof message.id !== "string") return null;
+  if (!u || !model || typeof message.id !== "string") return [];
   const passes = Array.isArray(u.iterations) && u.iterations.length ? u.iterations : [u];
-  const sum = (of) => passes.reduce((n, p) => n + of(p), 0);
-  const hour = (p) => count(p?.cache_creation?.ephemeral_1h_input_tokens);
-  return {
-    id: message.id,
-    input: sum((p) => count(p?.input_tokens)),
-    output: sum((p) => count(p?.output_tokens)),
-    cache_read: sum((p) => count(p?.cache_read_input_tokens)),
-    cache_write: sum((p) => Math.max(0, count(p?.cache_creation_input_tokens) - hour(p))),
-    cache_write_hour: sum(hour),
-    speed: typeof u.speed === "string" ? u.speed : "standard",
-  };
+  return passes.map((p, n) => {
+    const hour = count(p?.cache_creation?.ephemeral_1h_input_tokens);
+    return {
+      id: n ? `${message.id}.${n}` : message.id,
+      model: nameOf(typeof p?.model === "string" && p.model ? p.model : model),
+      input: count(p?.input_tokens),
+      output: count(p?.output_tokens),
+      cache_read: count(p?.cache_read_input_tokens),
+      cache_write: Math.max(0, count(p?.cache_creation_input_tokens) - hour),
+      cache_write_hour: hour,
+      speed: typeof u.speed === "string" ? u.speed : "standard",
+    };
+  });
 }
 
-export const claudeCode =Object.freeze({
+export const claudeCode = Object.freeze({
   id: "claude-code",
   capabilities: Object.freeze({ ask: true, rewrite: true, failClosed: false }),
 
@@ -88,7 +92,7 @@ export const claudeCode =Object.freeze({
     const calls = Array.isArray(content) ? content.filter((b) => b?.type === "tool_use").map((b) => ({ tool: toolOf(b.name), tool_name: String(b.name ?? ""), tool_input: b.input ?? {} })) : [];
     // Claude Code writes its own notices as answers of "<synthetic>", which is no model.
     const model = typeof line.message?.model === "string" && !line.message.model.startsWith("<") ? line.message.model : null;
-    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model, used: usedBy(line.message) };
+    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model, used: usedBy(line.message, model) };
   },
 
   helpers(transcript) {

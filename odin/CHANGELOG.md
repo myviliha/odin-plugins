@@ -5,7 +5,8 @@
 - ODIN counts what your agent uses (ODIN-747): for each reply the name of the model, its token counts, the time and the reply's id, read
   from this conversation's transcript and its helpers'. No prompt, answer, file name or command is sent for it. Ask your agent "what did
   my agents use this month" to see it with an estimated cost. Nothing is limited. Your company sees a project's totals, never yours by
-  name. It is counted only where your work is recorded, and not while ODIN is paused.
+  name. It is counted only where your work is recorded, and not while ODIN is paused. What an agent used before you chose a project is
+  never counted to that project. The plugin keeps the time of the last reply it counted on your computer, and nothing else.
 
 ## 0.7.42 (2026-12-27)
 

@@ -1,36 +1,38 @@
 /**
  * What the agent's replies used (ODIN-747): for each reply the model's name, its token counts, the time and the reply's id, read from
- * the conversation's file. Never a prompt, an answer, a file name or a command. The same reply is sent more than once on purpose, so a
- * lost event loses no count: ODIN counts an id once. Read only: nothing is kept on this machine. Standard library only.
+ * the conversation's file. Never a prompt, an answer, a file name or a command.
+ *
+ * Each action sends the replies since the one before it. How far that is, is kept on this machine beside the session's choice, as a time
+ * and nothing else. A reply made before the conversation's company, project or session was chosen, or while recording was off, is never
+ * sent: it belongs to the work it was made for. Standard library only.
  */
-import { lstatSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { chosenAt, usedOf } from "./session.mjs";
 import { linesBack } from "./transcript.mjs";
 
 /** A helper's id is only ever part of a file's name. */
 const PLAIN = /^[\w-]+$/;
-
-/** After a tool ran: the newest replies, enough to cover tools that ran side by side. */
-const LATEST = { replies: 5, prompts: Infinity, bytes: 1024 * 1024 };
-/** At the turn's end: back over the prompt before too, whose turn may have been interrupted and so never ended. */
-const TURN = { replies: 200, prompts: 2, bytes: 16 * 1024 * 1024 };
-/** A helper agent's last replies: it may have ended after its last tool, when no hook of it runs. */
-const HELPER = { replies: 20, prompts: Infinity, bytes: 1024 * 1024 };
+/** The most read back at once: more than a long turn, far less than a whole conversation. */
+const MOST = { replies: 200, bytes: 16 * 1024 * 1024 };
 const HELPER_FILES = 20;
-const HELPER_FRESH_MS = 60 * 60 * 1000;
 
-/** The replies in one conversation's file, the newest first, each once. */
-export function repliesIn(path, entry, { replies, prompts, bytes }) {
+/** The replies made after `since` (a time in milliseconds) in one conversation's file, the newest first, each once. */
+export function repliesIn(path, entry, since) {
   const found = new Map();
-  let asked = 0;
   try {
-    for (const line of linesBack(path, { max: bytes })) {
-      const e = entry(JSON.parse(line));
-      if (e?.who === "person" && ++asked >= prompts) break;
-      if (e?.used && e.model && !found.has(e.used.id)) {
-        if (found.size >= replies) break;
-        found.set(e.used.id, { ...e.used, model: e.model, at: e.at });
+    for (const line of linesBack(path, { max: MOST.bytes })) {
+      let e = null;
+      try {
+        e = entry(JSON.parse(line));
+      } catch {
+        continue; // a line still being written, or cut
       }
+      const at = Date.parse(e?.at ?? "");
+      if (at <= since) break;
+      if (!(at > since)) continue;
+      for (const used of e.used ?? []) if (!found.has(used.id)) found.set(used.id, { ...used, at: e.at });
+      if (found.size >= MOST.replies) break;
     }
   } catch {
     // unreadable from here on: what was read counts
@@ -38,8 +40,8 @@ export function repliesIn(path, entry, { replies, prompts, bytes }) {
   return [...found.values()];
 }
 
-/** The helpers' files changed lately, the newest first. A link leads to another conversation, which counts its own. */
-function fresh({ folder, prefix, suffix }, now) {
+/** The helpers' ids whose files changed after `since`, the newest first. A link leads to another conversation, which counts its own. */
+function fresh({ folder, prefix, suffix }, since) {
   let names = [];
   try {
     names = readdirSync(folder).filter((n) => n.startsWith(prefix) && n.endsWith(suffix));
@@ -49,27 +51,65 @@ function fresh({ folder, prefix, suffix }, now) {
   return names
     .flatMap((name) => {
       try {
-        const path = join(folder, name);
-        const s = lstatSync(path);
-        return s.isFile() && now - s.mtimeMs < HELPER_FRESH_MS ? [{ path, at: s.mtimeMs }] : [];
+        const s = lstatSync(join(folder, name));
+        const id = name.slice(prefix.length, -suffix.length);
+        return s.isFile() && s.mtimeMs > since && PLAIN.test(id) ? [{ id, at: s.mtimeMs }] : [];
       } catch {
         return [];
       }
     })
     .sort((a, b) => b.at - a.at)
     .slice(0, HELPER_FILES)
-    .map((f) => f.path);
+    .map((f) => f.id);
 }
 
-/** The replies to send with this action, or none. */
-export function usageOf(action, adapter, now = Date.now()) {
-  if (!action?.transcript) return [];
-  const helpers = adapter.helpers(action.transcript);
-  if (action.kind === "after-action") {
-    if (!action.helper) return repliesIn(action.transcript, adapter.entry, LATEST);
-    return helpers && PLAIN.test(action.helper) ? repliesIn(join(helpers.folder, `${helpers.prefix}${action.helper}${helpers.suffix}`), adapter.entry, LATEST) : [];
+const kept = (file) => {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return {};
   }
-  if (action.kind !== "stop") return [];
-  const ofHelpers = helpers ? fresh(helpers, now).flatMap((p) => repliesIn(p, adapter.entry, HELPER)) : [];
-  return [...repliesIn(action.transcript, adapter.entry, TURN), ...ofHelpers];
+};
+/** Written whole or not at all: tools that run side by side write it at the same time. */
+function keep(file, mark) {
+  try {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const next = `${file}.${process.pid}.json`;
+    writeFileSync(next, JSON.stringify(mark), { mode: 0o600 });
+    renameSync(next, file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The replies to send with this action, or none. `recording` false moves on without sending, so what was made meanwhile never is.
+ * The first action of a conversation this machine knows nothing of sends nothing either: what came before it is not known to be ODIN's.
+ */
+export function usageOf(action, adapter, { recording = true, env = process.env, now = Date.now() } = {}) {
+  const file = action?.transcript ? usedOf(action.session, null, env) : null;
+  if (!file) return [];
+  const mark = kept(file);
+  if (!recording || !(mark.from > 0) || !(mark.at > 0)) {
+    keep(file, { from: now, at: now });
+    return [];
+  }
+  if (action.kind !== "after-action" && action.kind !== "stop") return [];
+  const chosen = chosenAt(action.session, { env });
+  const from = Math.max(mark.from, chosen);
+  const read = (path, markFile, since, more) => {
+    const replies = repliesIn(path, adapter.entry, Math.max(since, chosen));
+    // Nothing is sent that could not be marked as sent: it would be sent again in the next project.
+    return replies.length === 0 || keep(markFile, { ...more, at: Date.parse(replies[0].at) }) ? replies : [];
+  };
+  const helpers = adapter.helpers(action.transcript);
+  const ofHelper = (id) => {
+    const own = usedOf(action.session, id, env);
+    return own ? read(join(helpers.folder, `${helpers.prefix}${id}${helpers.suffix}`), own, kept(own).at ?? from, {}) : [];
+  };
+  if (action.helper) return helpers && PLAIN.test(action.helper) ? ofHelper(action.helper) : [];
+  const mine = read(action.transcript, file, mark.at, { from: mark.from });
+  // A helper may have ended after its last tool, when no hook of it runs: the turn's end looks at them all.
+  return action.kind === "stop" && helpers ? [...mine, ...fresh(helpers, from).flatMap(ofHelper)] : mine;
 }
