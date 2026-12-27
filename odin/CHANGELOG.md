@@ -1,6 +1,6 @@
 # ODIN plugin changelog
 
-## 0.7.45 (not released)
+## 0.7.45 (2026-12-28)
 
 - An edit that skips a test, leaves only one test running or removes a test is held for a person, as a loosened assertion already was
   (ODIN-776). A changed expected value is only noted. Your computer compares the code and sends ODIN the name of the sign, never the code.
