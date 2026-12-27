@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.45 (not released)
+
+- An edit that skips a test, leaves only one test running or removes a test is held for a person, as a loosened assertion already was
+  (ODIN-776). A changed expected value is only noted. Your computer compares the code and sends ODIN the name of the sign, never the code.
+- `/odin:release-check` checks a release before it goes out (ODIN-768): whether the old version can serve while the database migration
+  runs, and whether the way back is said. Only each statement's kind and table name are sent, never the file.
+
 ## 0.7.44 (2026-12-27)
 
 - When a command or an edit fails, the next try of it is checked with ODIN again instead of using the answer of a moment ago
