@@ -14,6 +14,29 @@ const TOOL = { Bash: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", 
 
 const textIn = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
 const toolOf = (name) => (typeof name !== "string" ? null : Object.hasOwn(TOOL, name) ? TOOL[name] : name.startsWith("mcp__") ? "mcp-call" : "other");
+const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
+/** A model's own name, without the folder or account a local or hosted one is written with. */
+const nameOf = (model) => model.split(/[\\/]/).pop();
+/** A reply's tokens (ODIN-747), for each pass of a model: a provider prices every pass by itself. Claude Code writes one reply as several
+ *  lines with one id and the same counts. Its passes hold what was used; the totals above them agree, but now and then are zero. */
+function usedBy(message, model) {
+  const u = message?.usage;
+  if (!u || !model || typeof message.id !== "string") return [];
+  const passes = Array.isArray(u.iterations) && u.iterations.length ? u.iterations : [u];
+  return passes.map((p, n) => {
+    const hour = count(p?.cache_creation?.ephemeral_1h_input_tokens);
+    return {
+      id: n ? `${message.id}.${n}` : message.id,
+      model: nameOf(typeof p?.model === "string" && p.model ? p.model : model),
+      input: count(p?.input_tokens),
+      output: count(p?.output_tokens),
+      cache_read: count(p?.cache_read_input_tokens),
+      cache_write: Math.max(0, count(p?.cache_creation_input_tokens) - hour),
+      cache_write_hour: hour,
+      speed: typeof u.speed === "string" ? u.speed : "standard",
+    };
+  });
+}
 
 export const claudeCode = Object.freeze({
   id: "claude-code",
@@ -69,6 +92,10 @@ export const claudeCode = Object.freeze({
     const calls = Array.isArray(content) ? content.filter((b) => b?.type === "tool_use").map((b) => ({ tool: toolOf(b.name), tool_name: String(b.name ?? ""), tool_input: b.input ?? {} })) : [];
     // Claude Code writes its own notices as answers of "<synthetic>", which is no model.
     const model = typeof line.message?.model === "string" && !line.message.model.startsWith("<") ? line.message.model : null;
-    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model };
+    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model, used: usedBy(line.message, model) };
+  },
+
+  helpers(transcript) {
+    return transcript.endsWith(".jsonl") ? { folder: `${transcript.slice(0, -".jsonl".length)}/subagents`, prefix: "agent-", suffix: ".jsonl" } : null;
   },
 });

@@ -36,6 +36,12 @@
  *   text        what was said; for odin, the pieces it added
  *   calls       the agent's tool calls: tool, tool_name and tool_input as in an action
  *   model       the name of the model that answered; null when the agent does not say
+ *   used        what the reply used, a list with one for each pass of a model: its id, the model's name, input (not from the cache),
+ *               output, cache_read, cache_write (kept for minutes), cache_write_hour (kept for an hour) and speed (standard, fast);
+ *               empty when the agent does not say, never a guess
+ *
+ * Where the agent keeps its helpers' conversations, from `helpers(transcript)`: folder, prefix and suffix, a helper's file being
+ * prefix, its id, suffix; null when it keeps none.
  *
  * Capabilities, what the agent's hooks can do:
  *   ask         hold an action for the person; without it, ODIN refuses and tells the agent to ask the person
@@ -50,7 +56,7 @@ export const DECISIONS = Object.freeze(["allow", "ask", "deny"]);
 export function faults(adapter) {
   const wrong = [];
   if (typeof adapter?.id !== "string" || !/^[a-z][a-z0-9-]*$/.test(adapter.id)) wrong.push("id is a short lower-case name");
-  for (const f of ["parse", "render", "entry"]) if (typeof adapter?.[f] !== "function") wrong.push(`${f} is a function`);
+  for (const f of ["parse", "render", "entry", "helpers"]) if (typeof adapter?.[f] !== "function") wrong.push(`${f} is a function`);
   for (const c of ["ask", "rewrite", "failClosed"]) if (typeof adapter?.capabilities?.[c] !== "boolean") wrong.push(`capabilities.${c} is true or false`);
   return wrong;
 }

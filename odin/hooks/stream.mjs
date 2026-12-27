@@ -31,6 +31,7 @@ import { afterSession } from "./memory.mjs";
 import { answered, asking, prune, record, scopeOf, sessionHeader, stamp } from "./session.mjs";
 import { answers, listed, shownAtStop } from "./worklist.mjs";
 import { lastContextLine, linesBack } from "./transcript.mjs";
+import { usageOf } from "./usage.mjs";
 
 /** The event for one action, or null when it is not one this plugin records. */
 export function toEvent(action, project = process.env.VILIHA_PROJECT || null, remote = null) {
@@ -94,8 +95,8 @@ export function token(
 
 /** The events' body (ODIN-551): the session's chosen company beside them, so a personal token files the work where the session is;
  *  without a choice the server uses the person's default. `lost`: the last prompt's answer never arrived, so ODIN tells it again. */
-export function eventsBody(event, company = null, lost = false) {
-  return { events: [event], ...(company ? { company } : {}), ...(lost ? { lost: true } : {}) };
+export function eventsBody(event, company = null, lost = false, usage = []) {
+  return { events: [event], ...(company ? { company } : {}), ...(lost ? { lost: true } : {}), ...(usage.length ? { usage } : {}) };
 }
 
 /** Send one event; resolves to the HTTP status, or 0 when the server could not be reached in time. Never throws. */
@@ -111,11 +112,11 @@ export async function send(event, { api = process.env.VILIHA_API ?? "https://api
 }
 
 /** Send one event and read ODIN's answer: { status, body }, status 0 when the server could not be reached. Never throws. */
-export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null, lost = false } = {}) {
+export async function sendRead(event, { api = process.env.VILIHA_API ?? "https://api.viliha.com", auth = token(), fetchImpl = fetch, ms = 2000, company = null, session = null, lost = false, usage = [] } = {}) {
   if (!event || !auth) return { status: 0, body: {} };
   const base = api.replace(/\/+$/, "");
   try {
-    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company, lost)), signal: AbortSignal.timeout(ms) });
+    const res = await fetchImpl(`${base}/v1/events`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...conversationHeader(), ...sessionHeader(session) }, body: JSON.stringify(eventsBody(event, company, lost, usage)), signal: AbortSignal.timeout(ms) });
     return { status: res.status, body: await res.json().catch(() => ({})) };
   } catch {
     return { status: 0, body: {} };
@@ -406,6 +407,8 @@ async function main(agent = DEFAULT_AGENT) {
   const scope = { ...scopeOf(action.session), session: action.session, remote, machine: folders ? machineId() : null, folders };
   // Whether the last prompt's answer never arrived (the hook ran out of time, ODIN was away): what it said is then told again.
   const lost = prompt && Boolean(auth) && asking(action.session);
+  // What the replies since the last action used (ODIN-747): the model's name and numbers only.
+  const usage = usageOf(action, adapter, { recording });
   if (!recording) {
     // Recording paused: the prompt still hears who and where it is.
     const here = prompt ? await readContext({ auth, offset: now.offset, scope, lost }) : null;
@@ -429,7 +432,7 @@ async function main(agent = DEFAULT_AGENT) {
   // Only the prompt's answer is read (ODIN's routing question, colleagues' updates); every other event is handed to the relay,
   // which sends it after this hook has returned, so the session never waits for it (research/LOCAL-EDGE-2026-11-21.md).
   // The reply line is asked for beside the event, so the prompt waits for neither twice.
-  const [{ status, body }, here] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company, lost), { auth, wait: prompt, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session, lost }) }), prompt ? readContext({ auth, offset: now.offset, scope, lost }) : null]);
+  const [{ status, body }, here] = await Promise.all([relayed("/v1/events", eventsBody(event, scope.company, lost, usage), { auth, wait: prompt, ms: 2000, conversation: conversationHeader()["Odin-Conversation"], session: scope.odin_session, direct: () => sendRead(event, { auth, company: scope.company, session: scope.odin_session, lost, usage }) }), prompt ? readContext({ auth, offset: now.offset, scope, lost }) : null]);
   write(tell((prompt ? askOut(body, replyOf(here, last, now.text)) : null) ?? (await remembered)));
   if (prompt && here?.line && status >= 200 && status < 300) answered(action.session);
 }
