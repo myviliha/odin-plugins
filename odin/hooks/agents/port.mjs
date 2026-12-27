@@ -35,6 +35,7 @@
  *   at          when, or null
  *   text        what was said; for odin, the pieces it added
  *   calls       the agent's tool calls: tool, tool_name and tool_input as in an action
+ *   model       the name of the model that answered; null when the agent does not say
  *
  * Capabilities, what the agent's hooks can do:
  *   ask         hold an action for the person; without it, ODIN refuses and tells the agent to ask the person

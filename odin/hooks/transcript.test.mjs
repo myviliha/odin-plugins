@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askOut, lateOut, readContext, replyOf, turnStart, BUDGET_MS } from "./stream.mjs";
-import { lastContextLine, linesBack } from "./transcript.mjs";
+import { lastContextLine, linesBack, modelNow } from "./transcript.mjs";
 
 const SENT = "26 Dec 21:30 (UTC+07:00)";
 const lineOf = (session, project = "VELA") => `Acme · Project ${project} · Session ${session} · Space all · Ada <ada@acme.test> (Member) · Received 26 Dec 09:00 (UTC+07:00)`;
@@ -35,6 +35,12 @@ test("the lines come newest first and whole, whatever the block size", () => {
 test("only the end of a long transcript is read", () => {
   const typed = JSON.stringify({ type: "user", timestamp: "2026-12-26T14:30:00.000Z", message: { content: "go on" } });
   withFile(`${`${"not json ".repeat(100)}\n`.repeat(5000)}${typed}\n`, (f) => assert.equal(turnStart(f)?.toISOString(), "2026-12-26T14:30:00.000Z"));
+});
+
+test("the model is the one of the last answer; a notice of the agent's own is no model (ODIN-756)", () => {
+  const answered = (model) => JSON.stringify({ type: "assistant", message: { model, content: [{ type: "text", text: "Done." }] } });
+  assert.equal(withFile([answered("claude-a"), answered("claude-b"), answered("<synthetic>"), JSON.stringify({ type: "user", message: { content: "go on" } })].join("\n"), (f) => modelNow(f)), "claude-b");
+  for (const none of [withFile("", (f) => modelNow(f)), withFile("not json", (f) => modelNow(f)), modelNow("/nowhere/t.jsonl"), modelNow(null)]) assert.equal(none, null);
 });
 
 test("the session's last line is given with this prompt's time", () => {

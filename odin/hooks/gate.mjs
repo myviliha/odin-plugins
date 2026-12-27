@@ -34,6 +34,7 @@ import { token } from "./stream.mjs";
 import { algorithmSigns } from "./algorithms.mjs";
 import { conversationHeader } from "./conversation.mjs";
 import { forget, startText } from "./memory.mjs";
+import { modelNow } from "./transcript.mjs";
 
 /** The tool input the gate needs: what runs and where, without content (an edit's text, a file's body). */
 export function slim(input = {}, tool = "") {
@@ -331,7 +332,9 @@ export async function check(action, { env = process.env, place = where, send = p
   const scope = JSON.stringify([own.company ?? null, own.project ?? project, own.odin_session ?? null, at.remote ?? null, action.helper, at.branch ?? null]);
   const cached = { ...(action.tool_input ?? {}), "odin-scope": scope };
   if (cacheable && !binding(latch.read()) && cache.seen(action.tool_name, cached)) return null;
-  const r = await send("/v1/gate", { project: own.project ?? project, company: own.company ?? null, ...at, session: action.session, source: action.agent, tool_name: action.tool_name, tool_input: { ...slim(action.tool_input, action.tool_name), ...flagged }, tool_use_id: action.call, ...(paths ? { paths } : {}), agents: true, ...(action.helper ? { agent: action.helper } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(action), at.root) }, own.odin_session);
+  // ODIN-756: which model acts, for the audit. A helper agent may run another than the conversation's, so none is named for it.
+  const model = action.helper ? null : modelNow(action.transcript, agentOf(action.agent)?.entry);
+  const r = await send("/v1/gate", { ...(model ? { model } : {}), project: own.project ?? project, company: own.company ?? null, ...at, session: action.session, source: action.agent, tool_name: action.tool_name, tool_input: { ...slim(action.tool_input, action.tool_name), ...flagged }, tool_use_id: action.call, ...(paths ? { paths } : {}), agents: true, ...(action.helper ? { agent: action.helper } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(action), at.root) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
   if (r.status !== 200) {

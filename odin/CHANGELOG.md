@@ -5,6 +5,8 @@
 - Nothing changes in Claude Code. Inside, the hooks are now one part that knows no agent and one small adapter for Claude Code
   (ODIN-1076), so other AI agents can be added without changing the checks. An agent that cannot hold an action for you will have it
   refused, and will be told to ask you.
+- Each checked action tells ODIN the name of the model that asks for it (ODIN-756), so your company's audit log can say which model did
+  what. It is read from the end of this conversation's transcript; nothing else of the transcript is sent.
 
 ## 0.7.41 (2026-12-27)
 
