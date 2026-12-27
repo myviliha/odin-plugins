@@ -14,8 +14,24 @@ const TOOL = { Bash: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", 
 
 const textIn = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
 const toolOf = (name) => (typeof name !== "string" ? null : Object.hasOwn(TOOL, name) ? TOOL[name] : name.startsWith("mcp__") ? "mcp-call" : "other");
+const count = (n) => (Number.isSafeInteger(n) && n > 0 ? n : 0);
+/** A reply's tokens (ODIN-747). Claude Code writes one reply as several lines with one id and the same counts. */
+function usedBy(message) {
+  const u = message?.usage;
+  if (!u || typeof message.id !== "string") return null;
+  const hour = count(u.cache_creation?.ephemeral_1h_input_tokens);
+  return {
+    id: message.id,
+    input: count(u.input_tokens),
+    output: count(u.output_tokens),
+    cache_read: count(u.cache_read_input_tokens),
+    cache_write: Math.max(0, count(u.cache_creation_input_tokens) - hour),
+    cache_write_hour: hour,
+    speed: typeof u.speed === "string" ? u.speed : "standard",
+  };
+}
 
-export const claudeCode = Object.freeze({
+export const claudeCode =Object.freeze({
   id: "claude-code",
   capabilities: Object.freeze({ ask: true, rewrite: true, failClosed: false }),
 
@@ -69,6 +85,10 @@ export const claudeCode = Object.freeze({
     const calls = Array.isArray(content) ? content.filter((b) => b?.type === "tool_use").map((b) => ({ tool: toolOf(b.name), tool_name: String(b.name ?? ""), tool_input: b.input ?? {} })) : [];
     // Claude Code writes its own notices as answers of "<synthetic>", which is no model.
     const model = typeof line.message?.model === "string" && !line.message.model.startsWith("<") ? line.message.model : null;
-    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model };
+    return { who: "agent", at: line.timestamp ?? null, text: textIn(content), calls, model, used: usedBy(line.message) };
+  },
+
+  helpers(transcript) {
+    return transcript.endsWith(".jsonl") ? { folder: `${transcript.slice(0, -".jsonl".length)}/subagents`, prefix: "agent-", suffix: ".jsonl" } : null;
   },
 });

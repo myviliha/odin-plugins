@@ -1,5 +1,12 @@
 # ODIN plugin changelog
 
+## 0.7.43 (2026-12-27)
+
+- ODIN counts what your agent uses (ODIN-747): for each reply the name of the model, its token counts, the time and the reply's id, read
+  from this conversation's transcript and its helpers'. No prompt, answer, file name or command is sent for it. Ask your agent "what did
+  my agents use this month" to see it with an estimated cost. Nothing is limited. Your company sees a project's totals, never yours by
+  name. It is counted only where your work is recorded, and not while ODIN is paused.
+
 ## 0.7.42 (2026-12-27)
 
 - Nothing changes in Claude Code. Inside, the hooks are now one part that knows no agent and one small adapter for Claude Code

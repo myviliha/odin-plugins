@@ -169,7 +169,7 @@ test("what an agent cannot express is made stricter or left out, never a silent 
   assert.match(held.reason, /sends mail[^]*ask them/);
   assert.deepEqual(within({ decision: "allow", reason: "r", rewrite: { prompt: "p" } }, none), { decision: "allow", reason: "r" });
   assert.equal(within(null, none), null);
-  assert.deepEqual(faults({ id: "Bad Id" }).length, 7);
+  assert.deepEqual(faults({ id: "Bad Id" }).length, 8);
 });
 
 test("an adapter has no rule, no network call and no state", () => {
