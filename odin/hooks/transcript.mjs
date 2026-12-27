@@ -3,6 +3,7 @@
  * last turn, so it is read backwards in blocks and the reading stops as soon as the caller has what it needs. Read only: nothing is
  * kept on this machine. Standard library only.
  */
+import { agentOf } from "./agents/index.mjs";
 import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 
 const BLOCK = 256 * 1024;
@@ -46,19 +47,36 @@ export function* linesBack(path, { block = BLOCK, max = Infinity } = {}) {
   }
 }
 
+/** How far back the model's name is looked for: its last answer is among the newest lines, and every checked call waits for this. */
+const MODEL_LOOK_BACK = 1024 * 1024;
+
+/** The name of the model that gave the last answer, for the audit (ODIN-756), or null: only the name leaves this machine. */
+export function modelNow(path, entry = agentOf("claude-code").entry, lines = (p) => linesBack(p, { max: MODEL_LOOK_BACK })) {
+  if (!path) return null;
+  try {
+    for (const text of lines(path)) {
+      const model = entry(JSON.parse(text))?.model;
+      if (model) return model;
+    }
+  } catch {
+    // no transcript to read
+  }
+  return null;
+}
+
 /**
  * The context line ODIN last gave this ODIN session, with this prompt's time, or null. Only a line this plugin's own prompt hook added
  * counts, never the same words in a message or a tool's answer, and only one that names `session`: a session never changes company or
  * project, so its line is still true, and another session's is never shown.
  */
-export function lastContextLine(path, session, sent, lines = (p) => linesBack(p, { max: LOOK_BACK })) {
+export function lastContextLine(path, session, sent, entry = agentOf("claude-code").entry, lines = (p) => linesBack(p, { max: LOOK_BACK })) {
   if (!path || !session) return null;
   try {
     for (const text of lines(path)) {
       if (!text.includes(PREFIX)) continue;
-      const a = JSON.parse(text)?.attachment;
-      if (a?.type !== "hook_additional_context" || a.hookEvent !== "UserPromptSubmit") continue;
-      const said = [a.content].flat().find((c) => typeof c === "string" && c.startsWith(PREFIX));
+      const e = entry(JSON.parse(text));
+      if (e?.who !== "odin") continue;
+      const said = e.text.find((c) => c.startsWith(PREFIX));
       if (!said) continue;
       const parts = said.slice(PREFIX.length).split("\n")[0].split(" · ");
       // The newest line decides: one of another session means this session has none yet.

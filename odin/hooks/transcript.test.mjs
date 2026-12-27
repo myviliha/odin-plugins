@@ -1,11 +1,12 @@
 // ODIN-1070: a slow or failed request still gives the session's own last context line, never another session's, inside the budget.
+import { claudeCode } from "./agents/claude-code.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { askOut, lateOut, readContext, replyOf, turnStart, BUDGET_MS } from "./stream.mjs";
-import { lastContextLine, linesBack } from "./transcript.mjs";
+import { lastContextLine, linesBack, modelNow } from "./transcript.mjs";
 
 const SENT = "26 Dec 21:30 (UTC+07:00)";
 const lineOf = (session, project = "VELA") => `Acme · Project ${project} · Session ${session} · Space all · Ada <ada@acme.test> (Member) · Received 26 Dec 09:00 (UTC+07:00)`;
@@ -34,6 +35,12 @@ test("the lines come newest first and whole, whatever the block size", () => {
 test("only the end of a long transcript is read", () => {
   const typed = JSON.stringify({ type: "user", timestamp: "2026-12-26T14:30:00.000Z", message: { content: "go on" } });
   withFile(`${`${"not json ".repeat(100)}\n`.repeat(5000)}${typed}\n`, (f) => assert.equal(turnStart(f)?.toISOString(), "2026-12-26T14:30:00.000Z"));
+});
+
+test("the model is the one of the last answer; a notice of the agent's own is no model (ODIN-756)", () => {
+  const answered = (model) => JSON.stringify({ type: "assistant", message: { model, content: [{ type: "text", text: "Done." }] } });
+  assert.equal(withFile([answered("claude-a"), answered("claude-b"), answered("<synthetic>"), JSON.stringify({ type: "user", message: { content: "go on" } })].join("\n"), (f) => modelNow(f)), "claude-b");
+  for (const none of [withFile("", (f) => modelNow(f)), withFile("not json", (f) => modelNow(f)), modelNow("/nowhere/t.jsonl"), modelNow(null)]) assert.equal(none, null);
 });
 
 test("the session's last line is given with this prompt's time", () => {
@@ -85,9 +92,9 @@ test("the last line is used only when ODIN did not answer, and says so", () => {
   const last = lineOf("S-AAAAAA");
   assert.deepEqual(replyOf({ line: "new", answered: true }, last, SENT), { line: "new", show: true, sent: SENT });
   assert.equal(replyOf({ line: null, answered: true }, last, SENT).line, null, "refused: signed out or no longer in the session");
-  const said = askOut("UserPromptSubmit", {}, replyOf({ line: null, answered: false }, last, SENT)).hookSpecificOutput.additionalContext;
+  const said = askOut({}, replyOf({ line: null, answered: false }, last, SENT));
   assert.ok(said.startsWith(`ODIN context: ${last}\n`));
   assert.match(said, /did not answer in time/);
-  assert.match(lateOut("UserPromptSubmit", SENT, last), /Session S-AAAAAA/, "also when the whole budget runs out");
-  assert.match(lateOut("UserPromptSubmit", SENT), /could not be reached/);
+  assert.match(lateOut(SENT, last), /Session S-AAAAAA/, "also when the whole budget runs out");
+  assert.match(lateOut(SENT), /could not be reached/);
 });

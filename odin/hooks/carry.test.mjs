@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { carrying, movedFrom } from "./carry.mjs";
+import { carriedOn, movedFrom } from "./carry.mjs";
+import { claudeCode } from "./agents/claude-code.mjs";
 import { answer } from "./gate.mjs";
 import { read, stamp, write } from "./session.mjs";
 import { compactOut, HELPER_KEEPS, NOT_SAVED } from "./stream.mjs";
@@ -28,23 +29,23 @@ test("a conversation the agent moved to a new id carries on in its session; a fo
   const { env, start } = machine();
   write(OLD, IN, { env });
   assert.equal(movedFrom(NEW, start().transcript_path, { env }), OLD);
-  assert.deepEqual(carrying(start(), IS, { env }), { from: WAS, choice: { company: null, focus: null, ...IN } });
+  assert.deepEqual(carriedOn(claudeCode.parse(start()), IS, { env }), { from: WAS, choice: { company: null, focus: null, ...IN } });
   const beside = machine({ type: "assistant", message: { content: [] } });
   write(OLD, IN, { env: beside.env });
-  assert.equal(carrying(beside.start(), IS, { env: beside.env }), null, "no line says it moved");
+  assert.equal(carriedOn(claudeCode.parse(beside.start()), IS, { env: beside.env }), null, "no line says it moved");
   const other = machine({ type: "continued-in", continuedInSessionId: "another-conversation" });
   write(OLD, IN, { env: other.env });
-  assert.equal(carrying(other.start(), IS, { env: other.env }), null, "it moved to another one");
-  assert.equal(carrying({ ...start(), hook_event_name: "UserPromptSubmit" }, IS, { env }), null, "only at a start");
+  assert.equal(carriedOn(claudeCode.parse(other.start()), IS, { env: other.env }), null, "it moved to another one");
+  assert.equal(carriedOn(claudeCode.parse({ ...start(), hook_event_name: "UserPromptSubmit" }), IS, { env }), null, "only at a start");
 });
 
 test("a conversation started again asks for its session under its new id, and one that goes on asks for nothing", () => {
   const { env, start } = machine();
   write(OLD, IN, { env });
-  assert.equal(carrying(start(OLD, "resume"), IS, { env }).from, WAS);
-  assert.equal(carrying(start(OLD, "compact"), WAS, { env }), null, "a compaction keeps the id");
+  assert.equal(carriedOn(claudeCode.parse(start(OLD, "resume")), IS, { env }).from, WAS);
+  assert.equal(carriedOn(claudeCode.parse(start(OLD, "compact")), WAS, { env }), null, "a compaction keeps the id");
   write(OLD, { odin_session: "S-7BDRRT" }, { env });
-  assert.equal(carrying(start(OLD, "resume"), IS, { env }), null, "kept by an older plugin: nothing to prove it with");
+  assert.equal(carriedOn(claudeCode.parse(start(OLD, "resume")), IS, { env }), null, "kept by an older plugin: nothing to prove it with");
   assert.equal(stamp(OLD, WAS, { env }), true, "the next prompt adds it");
   assert.equal(stamp(OLD, IS, { env }), false, "and it is never replaced there");
   assert.equal(read(OLD, { env }).conversation, WAS);
@@ -75,14 +76,14 @@ test("the start names the earlier conversation, and ODIN's answer decides whose 
 test("before a compaction ODIN saves the work; without ODIN the summary keeps it and says so", async () => {
   const sent = [];
   const reply = (status, body = {}) => async (path, payload) => (sent.push({ path, payload }), { status, body });
-  const input = { hook_event_name: "PreCompact", session_id: OLD, trigger: "auto", custom_instructions: null };
+  const input = claudeCode.parse({ hook_event_name: "PreCompact", session_id: OLD, trigger: "auto", custom_instructions: null });
   assert.equal(await compactOut(input, { session: "S-7BDRRT", project: "fleet", send: reply(200, { saved: true, say: "Keep S-7BDRRT." }) }), "Keep S-7BDRRT.");
   assert.deepEqual(sent, [{ path: "/v1/gate/compaction", payload: { session: OLD, project: "fleet" } }], "nothing of the conversation is sent");
   for (const status of [0, 401, 500]) assert.equal(await compactOut(input, { session: "S-7BDRRT", send: reply(status) }), NOT_SAVED);
   assert.equal(await compactOut(input, { session: "S-7BDRRT", send: reply(200, { saved: false, say: null }) }), null, "ODIN is paused");
   assert.equal(await compactOut(input, { session: undefined, send: reply(200, { say: "x" }) }), null, "a conversation in no session has nothing to save");
   const before = sent.length;
-  assert.equal(await compactOut({ ...input, agent_id: "helper-1" }, { session: "S-7BDRRT", send: reply(200) }), HELPER_KEEPS);
+  assert.equal(await compactOut({ ...input, helper: "helper-1" }, { session: "S-7BDRRT", send: reply(200) }), HELPER_KEEPS);
   assert.equal(sent.length, before, "a helper's compaction writes nothing into its lead's session");
   const hooks = JSON.parse(readFileSync(new URL("./hooks.json", import.meta.url), "utf8")).hooks;
   assert.match(hooks.PreCompact[0].hooks[0].command, /stream\.mjs/);

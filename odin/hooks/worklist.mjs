@@ -58,15 +58,15 @@ function listOf(response) {
 }
 
 /** After a tool call: keep the list just made, drop one that ended, and remember that the agent scheduled a prompt. */
-export function listed(input, { env = process.env } = {}) {
-  if (input?.hook_event_name !== "PostToolUse") return;
-  const name = String(input.tool_name ?? "");
-  const id = input.session_id;
+export function listed(action, { env = process.env } = {}) {
+  if (action?.kind !== "after-action" || action.failed) return;
+  const name = String(action.tool_name ?? "");
+  const id = action.session;
   if (SCHEDULES.has(name)) {
-    if (input.tool_input?.stop !== true) keep(id, { ...load(id, env), scheduled: true }, env);
+    if (action.tool_input?.stop !== true) keep(id, { ...load(id, env), scheduled: true }, env);
   } else if (name.endsWith("__odin_list_work")) {
     // The newest list replaces an earlier one, and a list ODIN did not take leaves none to answer.
-    keep(id, { scheduled: load(id, env).scheduled, list: listOf(input.tool_response) ?? undefined }, env);
+    keep(id, { scheduled: load(id, env).scheduled, list: listOf(action.response) ?? undefined }, env);
   } else if (name.endsWith("__odin_end_work_list")) {
     keep(id, { scheduled: load(id, env).scheduled }, env);
   }
@@ -93,11 +93,11 @@ export function shownAtStop(id, { env = process.env, now = Date.now(), heard = t
 }
 
 /** The hash of the list this prompt answers, or null. One prompt answers it; a list to confirm at the link stays there. */
-export function answers(input, { env = process.env, now = Date.now() } = {}) {
-  if (input?.hook_event_name !== "UserPromptSubmit" || NOTICE.test(String(input.prompt ?? ""))) return null;
-  const state = load(input.session_id, env);
+export function answers(action, { env = process.env, now = Date.now() } = {}) {
+  if (action?.kind !== "prompt" || NOTICE.test(String(action.prompt ?? ""))) return null;
+  const state = load(action.session, env);
   const at = state.list?.shown;
   if (typeof at !== "number" || now - at < READ_MS) return null;
   // Dropped before it is sent: were it kept, a later yes about something else could answer it too.
-  return keep(input.session_id, { scheduled: state.scheduled }, env) ? state.list.hash : null;
+  return keep(action.session, { scheduled: state.scheduled }, env) ? state.list.hash : null;
 }

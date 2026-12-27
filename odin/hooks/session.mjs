@@ -106,12 +106,12 @@ export function write(id, choice, { env = process.env, save = (f, text) => (mkdi
   }
 }
 
-/** Record what a PostToolUse call chose, if it chose anything. Returns the choice kept, or null. `conversation` is the id ODIN's tools
+/** Record what a tool call that ran chose, if it chose anything. Returns the choice kept, or null. `conversation` is the id ODIN's tools
  *  know this conversation by, kept beside its ODIN session so the session carries on when that id changes (carry.mjs, ODIN-1030). */
-export function record(input, { conversation, ...opts } = {}) {
-  if (input?.hook_event_name !== "PostToolUse") return null;
-  const id = input.session_id;
-  const choice = chosenBy(input.tool_name, input.tool_input, input.tool_response, read(id, opts));
+export function record(action, { conversation, ...opts } = {}) {
+  if (action?.kind !== "after-action" || action.failed) return null;
+  const id = action.session;
+  const choice = chosenBy(action.tool_name, action.tool_input, action.response, read(id, opts));
   return choice && write(id, conversation ? { ...choice, conversation } : choice, opts) ? choice : null;
 }
 

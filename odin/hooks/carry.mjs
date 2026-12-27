@@ -50,11 +50,12 @@ export function movedFrom(id, transcriptPath, { env = process.env, lines = (p) =
   return null;
 }
 
-/** What a conversation that starts now carries on: `{ from, choice }`, the id ODIN's tools knew it by and what it had chosen, or null. */
-export function carrying(input, conversation, { env = process.env, lines } = {}) {
-  if (input?.hook_event_name !== "SessionStart") return null;
-  const own = read(input.session_id, { env });
-  const before = own.odin_session ? null : movedFrom(input.session_id, input.transcript_path, { env, ...(lines ? { lines } : {}) });
+/** What a conversation that starts now carries on: `{ from, choice }`, the id ODIN's tools knew it by and what it had chosen, or null.
+ *  Takes the action an agent's adapter gives (agents/port.mjs). */
+export function carriedOn(action, conversation, { env = process.env, lines } = {}) {
+  if (action?.kind !== "session-start") return null;
+  const own = read(action.session, { env });
+  const before = own.odin_session ? null : movedFrom(action.session, action.transcript, { env, ...(lines ? { lines } : {}) });
   const choice = before ? read(before, { env }) : own;
   return choice.odin_session && choice.conversation && choice.conversation !== conversation ? { from: choice.conversation, choice } : null;
 }

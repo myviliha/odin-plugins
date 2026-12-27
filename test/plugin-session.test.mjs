@@ -1,5 +1,6 @@
 // Run: node --test test/ (moved from viliha/odin, ODIN-353). What a Claude Code session chose for itself (odin/hooks/session.mjs, ODIN-551): kept by session id,
 // sent with every context and gate request of that session, and never seen by another session.
+import { claudeCode } from "../odin/hooks/agents/claude-code.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,26 +20,26 @@ const focused = (id, input, answer, extra = {}) => ({ hook_event_name: "PostTool
 
 test("a switch of company and a project focus made in a session are recorded for that session alone", () => {
   const env = sandbox();
-  record(switched("session-aaaa-1", AVYTRIX), { env });
+  recorded(switched("session-aaaa-1", AVYTRIX), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: AVYTRIX });
-  record(focused("session-aaaa-1", { kind: "project", which: "Vela" }, { kind: "project", id: "vela", name: "AVTRIX" }), { env });
+  recorded(focused("session-aaaa-1", { kind: "project", which: "Vela" }, { kind: "project", id: "vela", name: "AVTRIX" }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: AVYTRIX, project: "vela" }, "the project is kept by the id the answer gave, beside the company");
   assert.deepEqual(scopeOf("session-bbbb-2", { env }), {}, "another session of the same person chose nothing");
-  record(switched("session-aaaa-1", ONE), { env });
+  recorded(switched("session-aaaa-1", ONE), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: ONE }, "a new company clears the project of the one left");
-  record(focused("session-aaaa-1", { kind: "everything" }, { kind: "everything" }), { env });
+  recorded(focused("session-aaaa-1", { kind: "everything" }, { kind: "everything" }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: ONE, focus: "everything" });
 });
 
 test("only a worked ODIN switch or focus is recorded: other tools, failures and unreadable answers choose nothing", () => {
   const env = sandbox();
-  assert.equal(record({ hook_event_name: "PostToolUse", session_id: "session-aaaa-1", tool_name: "Bash", tool_input: { company: AVYTRIX }, tool_response: {} }, { env }), null);
-  assert.equal(record(switched("session-aaaa-1", AVYTRIX, { tool_response: { is_error: true } }), { env }), null, "a failed switch");
-  assert.equal(record(switched("session-aaaa-1", AVYTRIX, { tool_response: [{ type: "text", text: "error: you are not a member of company x" }] }), { env }), null);
-  assert.equal(record(switched("session-aaaa-1", "not-an-id"), { env }), null, "a company id is a uuid");
-  assert.equal(record(focused("session-aaaa-1", { kind: "project", which: "x" }, "no json here"), { env }), null, "no project id in the answer");
-  assert.equal(record(switched("session-aaaa-1", AVYTRIX, { hook_event_name: "PreToolUse" }), { env }), null, "only after the tool ran");
-  assert.equal(record(switched("../../etc/passwd", AVYTRIX), { env }), null, "a session id is never a path");
+  assert.equal(recorded({ hook_event_name: "PostToolUse", session_id: "session-aaaa-1", tool_name: "Bash", tool_input: { company: AVYTRIX }, tool_response: {} }, { env }), null);
+  assert.equal(recorded(switched("session-aaaa-1", AVYTRIX, { tool_response: { is_error: true } }), { env }), null, "a failed switch");
+  assert.equal(recorded(switched("session-aaaa-1", AVYTRIX, { tool_response: [{ type: "text", text: "error: you are not a member of company x" }] }), { env }), null);
+  assert.equal(recorded(switched("session-aaaa-1", "not-an-id"), { env }), null, "a company id is a uuid");
+  assert.equal(recorded(focused("session-aaaa-1", { kind: "project", which: "x" }, "no json here"), { env }), null, "no project id in the answer");
+  assert.equal(recorded(switched("session-aaaa-1", AVYTRIX, { hook_event_name: "PreToolUse" }), { env }), null, "only after the tool ran");
+  assert.equal(recorded(switched("../../etc/passwd", AVYTRIX), { env }), null, "a session id is never a path");
   assert.deepEqual(readdirSync(env.VILIHA_SESSIONS_DIR), []);
   assert.equal(chosenBy("mcp__odin__odin_whoami", {}, {}), null);
 });
@@ -62,29 +63,29 @@ const startedSession = (id, tool, answer, input = {}) => ({ hook_event_name: "Po
 
 test("the session a conversation is put in is kept and sent back, by start, resume or fork, until it ends", () => {
   const env = sandbox();
-  record(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION, title: "x" }, say: "started" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION, title: "x" }, say: "started" }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { odin_session: ODIN_SESSION });
   assert.deepEqual(scopeOf("session-bbbb-2", { env }), {}, "another conversation is not in it");
-  record(startedSession("session-aaaa-1", "odin_resume", { session: { id: "S-ABC123" } }, { id: "S-ABC123" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_resume", { session: { id: "S-ABC123" } }, { id: "S-ABC123" }), { env });
   assert.equal(scopeOf("session-aaaa-1", { env }).odin_session, "S-ABC123", "resume moves it");
-  record(startedSession("session-aaaa-1", "odin_fork_session", { session: { id: "S-FORK99" } }, { id: "S-ABC123" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_fork_session", { session: { id: "S-FORK99" } }, { id: "S-ABC123" }), { env });
   assert.equal(scopeOf("session-aaaa-1", { env }).odin_session, "S-FORK99", "a fork is a new session");
-  record(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: "S-OTHER1" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: "S-OTHER1" }), { env });
   assert.equal(scopeOf("session-aaaa-1", { env }).odin_session, "S-FORK99", "ending another session changes nothing");
-  record(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: "S-FORK99" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: "S-FORK99" }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), {}, "its own session ended");
 });
 
 test("a company or project choice does not lose the session, and an id that is not one is never kept", () => {
   const env = sandbox();
-  record(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }), { env });
-  record(focused("session-aaaa-1", { kind: "personal" }, { kind: "personal" }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }), { env });
+  recorded(focused("session-aaaa-1", { kind: "personal" }, { kind: "personal" }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { focus: "personal", odin_session: ODIN_SESSION });
   for (const bad of ["../../etc", "S-1;DROP", "s-abc123", "", "S-"]) {
     const other = sandbox();
-    assert.equal(record(startedSession("session-cccc-3", "odin_start_session", { session: { id: bad } }), { env: other }), null, `"${bad}"`);
+    assert.equal(recorded(startedSession("session-cccc-3", "odin_start_session", { session: { id: bad } }), { env: other }), null, `"${bad}"`);
   }
-  assert.equal(record(startedSession("session-aaaa-1", "odin_resume", { error: "x" }, {}), { env: sandbox() }) , null, "a resume that listed sessions chose none");
+  assert.equal(recorded(startedSession("session-aaaa-1", "odin_resume", { error: "x" }, {}), { env: sandbox() }) , null, "a resume that listed sessions chose none");
 });
 
 test("old session files are removed after the setting's days", () => {
@@ -120,8 +121,8 @@ test("the gate's calls carry the session's company and project, and a session th
   const prior = process.env.VILIHA_SESSIONS_DIR;
   process.env.VILIHA_SESSIONS_DIR = dir;
   try {
-    record(switched("session-aaaa-1", AVYTRIX));
-    record(focused("session-aaaa-1", { kind: "project", which: "Vela" }, { kind: "project", id: "vela" }));
+    recorded(switched("session-aaaa-1", AVYTRIX));
+    recorded(focused("session-aaaa-1", { kind: "project", which: "Vela" }, { kind: "project", id: "vela" }));
     const seen = [];
     const send = async (path, payload) => (seen.push({ path, payload }), { status: 200, body: { decision: "allow", context: "c" } });
     const place = () => ({ remote: "git@git.test:a/b.git", root: "/w", home: "/h", tmp: "/t" });
@@ -144,6 +145,8 @@ test("the gate's calls carry the session's company and project, and a session th
 
 // ODIN-551 (8 Dec): the MCP calls name their conversation, so one Claude Code session's switch never moves another's.
 import { conversationHeader } from "../odin/hooks/conversation.mjs";
+
+const recorded = (input, opts) => record(claudeCode.parse(input), opts);
 
 test("each Claude Code session's MCP calls carry its own conversation id, the same across reconnects", () => {
   const one = conversationHeader(300, "mac");
@@ -172,11 +175,11 @@ test("every hook starts with exec, so a hook names the same conversation as the 
 // directly or through the relay, and inside a session no company choice: the session's company is the one the server uses.
 test("inside an ODIN session no company choice is sent; outside one it is, as before", () => {
   const env = sandbox();
-  record(switched("session-aaaa-1", AVYTRIX), { env });
+  recorded(switched("session-aaaa-1", AVYTRIX), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: AVYTRIX }, "no session: a server before ODIN-686 still follows the switch");
-  record(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { odin_session: ODIN_SESSION }, "in a session: the session, no company");
-  record(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: ODIN_SESSION }), { env });
+  recorded(startedSession("session-aaaa-1", "odin_end_session", { ok: true }, { id: ODIN_SESSION }), { env });
   assert.deepEqual(scopeOf("session-aaaa-1", { env }), { company: AVYTRIX }, "ended: the choice made before applies again");
 });
 
@@ -190,8 +193,8 @@ test("the gate sends the conversation's ODIN session with the session start and 
   const prior = process.env.VILIHA_SESSIONS_DIR;
   process.env.VILIHA_SESSIONS_DIR = dir;
   try {
-    record(switched("session-aaaa-1", AVYTRIX));
-    record(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }));
+    recorded(switched("session-aaaa-1", AVYTRIX));
+    recorded(startedSession("session-aaaa-1", "odin_start_session", { session: { id: ODIN_SESSION } }));
     const seen = [];
     const send_ = async (path, payload, session) => (seen.push({ path, payload, session }), { status: 200, body: { decision: "allow", context: "c" } });
     const place = () => ({ remote: "git@git.test:a/b.git", root: "/w", home: "/h", tmp: "/t" });
@@ -234,6 +237,6 @@ test("without a session, the server's notice reaches the person and the agent in
   const refused = await gate({ decision: "deny", reason: "ODIN gate: refused. Harmful.", notice: say });
   assert.deepEqual([refused.systemMessage, refused.hookSpecificOutput.permissionDecision, refused.hookSpecificOutput.permissionDecisionReason], [say, "deny", "ODIN gate: refused. Harmful."]);
   assert.equal(await gate({ decision: "allow" }), null, "no notice, nothing said");
-  const events = askOut("UserPromptSubmit", { recorded: 0, skipped: "session", say: "These events were not filed: this works inside an ODIN session" });
-  assert.equal(events.hookSpecificOutput.additionalContext, "These events were not filed: this works inside an ODIN session");
+  const events = askOut({ recorded: 0, skipped: "session", say: "These events were not filed: this works inside an ODIN session" });
+  assert.equal(events, "These events were not filed: this works inside an ODIN session");
 });

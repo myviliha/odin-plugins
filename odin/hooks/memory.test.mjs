@@ -1,3 +1,4 @@
+import { claudeCode } from "./agents/claude-code.mjs";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -58,7 +59,7 @@ test("a resumed session keeps its own project's memory and says where", async ()
   const ask = async (id) => (asked.push(id), { status: 200, body: body("Ops") });
   const out = await afterSession({ odin_session: "S-ABC123" }, at, ask, {});
   assert.deepEqual(asked, ["S-ABC123"]);
-  assert.ok(out.hookSpecificOutput.additionalContext.includes(file));
+  assert.ok(out.includes(file));
   assert.equal(readFileSync(file, "utf8"), text("Ops"));
   assert.equal(await afterSession(null, at, ask, {}), null);
   assert.equal(await afterSession({ odin_session: null }, at, ask, {}), null);
