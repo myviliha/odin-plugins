@@ -338,6 +338,7 @@ export async function check(action, { env = process.env, place = where, send = p
   if (cacheable && !binding(latch.read()) && cache.seen(action.tool_name, cached)) return null;
   // ODIN-756: which model acts, for the audit. A helper agent may run another than the conversation's, so none is named for it.
   const model = action.helper ? null : modelNow(action.transcript, agentOf(action.agent)?.entry);
+  const asked = Date.now();
   const r = await send("/v1/gate", { ...(model ? { model } : {}), project: own.project ?? project, company: own.company ?? null, ...at, session: action.session, source: action.agent, tool_name: action.tool_name, tool_input: { ...slim(action.tool_input, action.tool_name), ...flagged }, tool_use_id: action.call, ...(paths ? { paths } : {}), agents: true, ...(action.helper ? { agent: action.helper } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(action), at.root) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
@@ -368,7 +369,7 @@ export async function check(action, { env = process.env, place = where, send = p
   }
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
-    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(action.tool_name, cached);
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(action.tool_name, cached, asked);
     return say ? { ...told, decision: "allow", context: say } : null;
   }
   return { ...told, decision: r.body.decision === "ask" ? "ask" : "deny", reason: r.body.reason };
