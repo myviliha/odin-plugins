@@ -86,5 +86,5 @@ test("before a compaction ODIN saves the work; without ODIN the summary keeps it
   assert.equal(await compactOut({ ...input, helper: "helper-1" }, { session: "S-7BDRRT", send: reply(200) }), HELPER_KEEPS);
   assert.equal(sent.length, before, "a helper's compaction writes nothing into its lead's session");
   const hooks = JSON.parse(readFileSync(new URL("./hooks.json", import.meta.url), "utf8")).hooks;
-  assert.match(hooks.PreCompact[0].hooks[0].command, /stream\.mjs/);
+  assert.match(hooks.PreCompact[0].hooks[0].args[0], /stream\.mjs$/);
 });

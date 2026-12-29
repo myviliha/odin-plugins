@@ -319,11 +319,12 @@ export async function check(action, { env = process.env, place = where, send = p
   // The company and project this session chose for itself (ODIN-551), then VILIHA_PROJECT (a machine-wide default), then its folder's.
   const own = scopeOf(action.session);
   // The files a push would ship, or a commit would record (ODIN-541): what decides the kind of work for earned autonomy.
-  const pushes = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && PUSHES.test(action.tool_input.command);
-  const commits = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && !pushes && COMMITS.test(action.tool_input.command);
+  const command = action.tool === "command" && typeof action.tool_input?.command === "string" ? action.tool_input.command : "";
+  const pushes = PUSHES.test(command);
+  const commits = !pushes && COMMITS.test(command);
   const paths = pushes ? files(placeOf(action)) : commits ? staged(placeOf(action)) : null;
   // ODIN-930: the staged diff a commit would record (also when the same line pushes it), and what tells the repository's kind.
-  const committed = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && COMMITS.test(action.tool_input.command) ? diff(placeOf(action), action.tool_input.command) : null;
+  const committed = COMMITS.test(command) ? diff(placeOf(action), command) : null;
   // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
   // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
   // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
@@ -337,6 +338,7 @@ export async function check(action, { env = process.env, place = where, send = p
   if (cacheable && !binding(latch.read()) && cache.seen(action.tool_name, cached)) return null;
   // ODIN-756: which model acts, for the audit. A helper agent may run another than the conversation's, so none is named for it.
   const model = action.helper ? null : modelNow(action.transcript, agentOf(action.agent)?.entry);
+  const asked = Date.now();
   const r = await send("/v1/gate", { ...(model ? { model } : {}), project: own.project ?? project, company: own.company ?? null, ...at, session: action.session, source: action.agent, tool_name: action.tool_name, tool_input: { ...slim(action.tool_input, action.tool_name), ...flagged }, tool_use_id: action.call, ...(paths ? { paths } : {}), agents: true, ...(action.helper ? { agent: action.helper } : {}), ...(committed ? { diff: committed } : {}), markers: markers(placeOf(action), at.root) }, own.odin_session);
   // The company's kill switch (ODIN-540): once told its agents are stopped, a call that acts is refused until a fresh answer says
   // otherwise, whether the server is away (status 0) or answers with anything but a decision.
@@ -367,7 +369,7 @@ export async function check(action, { env = process.env, place = where, send = p
   }
   if (r.body.decision === "allow") {
     const say = [typeof r.body.reason === "string" ? r.body.reason : "", notice ?? ""].filter(Boolean).join("\n");
-    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(action.tool_name, cached);
+    if (!say && cacheable && r.body.agents_stopped !== true) cache.keep(action.tool_name, cached, asked);
     return say ? { ...told, decision: "allow", context: say } : null;
   }
   return { ...told, decision: r.body.decision === "ask" ? "ask" : "deny", reason: r.body.reason };

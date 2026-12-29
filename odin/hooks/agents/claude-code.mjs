@@ -10,7 +10,8 @@ const KIND = {
   Stop: "stop",
 };
 const EVENT = { "session-start": "SessionStart", prompt: "UserPromptSubmit", "before-action": "PreToolUse", "after-action": "PostToolUse" };
-const TOOL = { Bash: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", NotebookEdit: "edit", Read: "read", Glob: "read", Grep: "read" };
+/** PowerShell is its shell on Windows, and Monitor runs a command of its own (ODIN-1097): each is a command, as Bash is. */
+const TOOL = { Bash: "command", PowerShell: "command", Monitor: "command", Edit: "edit", MultiEdit: "edit", Write: "edit", NotebookEdit: "edit", Read: "read", Glob: "read", Grep: "read" };
 
 const textIn = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.filter((b) => b?.type === "text").map((b) => b.text).join("\n") : "");
 const toolOf = (name) => (typeof name !== "string" ? null : Object.hasOwn(TOOL, name) ? TOOL[name] : name.startsWith("mcp__") ? "mcp-call" : "other");

@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { answer, post } from "../odin/hooks/gate.mjs";
+import { answer, check, post } from "../odin/hooks/gate.mjs";
 import { chosenBy, prune, read, record, scopeOf, sessionHeader, textOf, write } from "../odin/hooks/session.mjs";
 import { askOut, fetchContext, send, sendRead } from "../odin/hooks/stream.mjs";
 import { run as mapRun } from "../odin/scan/map.mjs";
@@ -162,12 +162,27 @@ test("each Claude Code session's MCP calls carry its own conversation id, the sa
 // Suman, 2026-12-15: the line at the top of a reply said PULSE and "No session" while the tool calls were in RESOLVE LABS · S-7BDRRT.
 // The hooks name the conversation by their parent's process id like the MCP helper does, but Claude Code runs a hook through a shell
 // (`zsh -c "... && eval '<command>'"`): without `exec` the parent is that throwaway shell, a new id on every call, so no hook ever
-// found the session the tools had attached. Every hook command starts with exec, so its parent is Claude Code itself.
-test("every hook starts with exec, so a hook names the same conversation as the MCP calls", () => {
+// found the session the tools had attached. ODIN-1097: a hook with `args` is started by Claude Code itself, with no shell between them, so
+// its parent is Claude Code, and on Windows it starts without Git Bash (Claude Code 2.1.139 and later).
+test("every hook starts without a shell, so it runs on every system and names the same conversation as the MCP calls", () => {
   const hooks = JSON.parse(readFileSync(new URL("../odin/hooks/hooks.json", import.meta.url), "utf8")).hooks;
-  const commands = Object.values(hooks).flatMap((list) => list.flatMap((entry) => entry.hooks.map((h) => h.command)));
-  assert.ok(commands.length >= 8, "the hooks were found");
-  for (const c of commands) assert.match(c, /^exec node "\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[a-z]+\.mjs"$/, c);
+  const started = Object.values(hooks).flatMap((list) => list.flatMap((entry) => entry.hooks));
+  assert.ok(started.length >= 8, "the hooks were found");
+  for (const h of started) {
+    assert.equal(h.command, "node");
+    assert.equal(h.args.length, 1);
+    assert.match(h.args[0], /^\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/[a-z]+\.mjs$/);
+  }
+});
+
+test("PowerShell and Monitor are commands to the gate, as Bash is (ODIN-1097)", async () => {
+  for (const tool_name of ["Bash", "PowerShell", "Monitor"]) {
+    const action = claudeCode.parse({ hook_event_name: "PreToolUse", tool_name, tool_input: { command: "git commit -m x" }, session_id: "s", cwd: "/w" });
+    assert.equal(action.tool, "command", tool_name);
+    let sent;
+    await check(action, { env: {}, place: () => ({}), latch: { read: () => null, write() {} }, staged: () => ["a.md"], diff: () => null, send: async (_path, body) => ((sent = body), { status: 200, body: { decision: "allow" } }) });
+    assert.deepEqual([sent.tool_name, sent.paths], [tool_name, ["a.md"]]);
+  }
 });
 
 // REQ-DEVICE-GRANTS FR-15, FR-16 (ODIN-686): a device or personal sign-in reaches a company only through an ODIN session, found from the
