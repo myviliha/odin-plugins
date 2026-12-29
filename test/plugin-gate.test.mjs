@@ -11,6 +11,8 @@ import { conversationHeader } from "../odin/hooks/conversation.mjs";
 
 // No test writes a machine id into the real home folder.
 process.env.VILIHA_MACHINE_FILE = join(mkdtempSync(join(tmpdir(), "odin-machine-default-")), "machine-id");
+// Nor reads or writes what this machine keeps of its company's choice (latch.mjs): the home folder is an empty one.
+process.env.HOME = process.env.USERPROFILE = mkdtempSync(join(tmpdir(), "odin-home-"));
 const hashOf = (p) => createHash("sha256").update(p).digest("hex");
 const place = () => ({ remote: "git@git.example:fleet/app.git", root: "/w/app", home: "/Users/a", tmp: "/tmp" });
 const replying = (status, body, seen = []) => async (path, payload) => (seen.push({ path, payload }), { status, body });

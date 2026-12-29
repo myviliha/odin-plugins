@@ -1,5 +1,13 @@
 # ODIN plugin changelog
 
+## 0.7.46 (2026-12-29)
+
+- When an administrator stops all agents, an answer ODIN gave before is used again for 3 seconds at most, counted from when it was
+  asked (ODIN-1016). It was up to 120 seconds.
+- The checks start without a shell, so they also run on Windows, and commands run through PowerShell and Monitor are checked as Bash
+  commands are (ODIN-1097). This needs Claude Code 2.1.139 or newer: on an older one the checks do not start, so update it first.
+- `/odin:login` says to run the install in Git Bash on Windows (ODIN-1095).
+
 ## 0.7.45 (2026-12-28)
 
 - An edit that skips a test, leaves only one test running or removes a test is held for a person, as a loosened assertion already was
