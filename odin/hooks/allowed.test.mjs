@@ -24,6 +24,27 @@ test("a kept allow is fresh for ALLOW_SECONDS, then asked again", () => {
   assert.equal(cache.seen("Bash", { command: "cargo check" }), false);
 });
 
+test("an old yes lives at most 5 seconds after a stop, the server's 2 included", () => {
+  const SERVER_CEILING_SECONDS = 2; // STOP_CACHE_CEILING_SECONDS in the server's agents.rs
+  assert.ok(ALLOW_SECONDS + SERVER_CEILING_SECONDS <= 5);
+});
+
+test("an allow's age counts from when ODIN was asked, and a clock set back never makes one last", () => {
+  let t = 1_000_000;
+  const cache = sessionCache("s", { now: () => t, file: join(mkdtempSync(join(tmpdir(), "odin-allowed-")), "c.json") });
+  const input = { command: "cargo check" };
+  cache.keep("Bash", input, t - ALLOW_SECONDS * 1000);
+  assert.equal(cache.seen("Bash", input), false, "the answer took too long to be reused");
+  cache.keep("Bash", input, t - 1000);
+  t += (ALLOW_SECONDS - 1) * 1000 - 1;
+  assert.equal(cache.seen("Bash", input), true);
+  t += 1;
+  assert.equal(cache.seen("Bash", input), false);
+  cache.keep("Bash", input);
+  t -= 60_000;
+  assert.equal(cache.seen("Bash", input), false);
+});
+
 test("an action that failed is forgotten in every scope, and only that one", () => {
   const cache = sessionCache("s", { file: join(mkdtempSync(join(tmpdir(), "odin-allowed-")), "c.json") });
   const [one, two] = ["a", "b"].map((s) => ({ command: "make build", "odin-scope": s }));
