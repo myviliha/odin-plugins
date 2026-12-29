@@ -319,11 +319,12 @@ export async function check(action, { env = process.env, place = where, send = p
   // The company and project this session chose for itself (ODIN-551), then VILIHA_PROJECT (a machine-wide default), then its folder's.
   const own = scopeOf(action.session);
   // The files a push would ship, or a commit would record (ODIN-541): what decides the kind of work for earned autonomy.
-  const pushes = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && PUSHES.test(action.tool_input.command);
-  const commits = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && !pushes && COMMITS.test(action.tool_input.command);
+  const command = action.tool === "command" && typeof action.tool_input?.command === "string" ? action.tool_input.command : "";
+  const pushes = PUSHES.test(command);
+  const commits = !pushes && COMMITS.test(command);
   const paths = pushes ? files(placeOf(action)) : commits ? staged(placeOf(action)) : null;
   // ODIN-930: the staged diff a commit would record (also when the same line pushes it), and what tells the repository's kind.
-  const committed = action.tool_name === "Bash" && typeof action.tool_input?.command === "string" && COMMITS.test(action.tool_input.command) ? diff(placeOf(action), action.tool_input.command) : null;
+  const committed = COMMITS.test(command) ? diff(placeOf(action), command) : null;
   // ODIN-518: the same edit target or command the server allowed plainly a moment ago in this session goes ahead without asking again;
   // never a push or a commit, never while the company's agents are stopped (allowed.mjs).
   // Never for what the machine itself flagged (a loosened test, ODIN-538; a new folder, ODIN-517): the server judges each of those.
