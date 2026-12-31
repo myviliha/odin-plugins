@@ -152,6 +152,9 @@ function targetOf(repo, dir, p) {
   return p !== "src/lib.rs" && (/^\s*(pub(\([^)]*\))? )?mod \w+;/m.test(repo.text(own("src/main.rs"))) || /^\[\[bin\]\]/m.test(repo.text(own("Cargo.toml")))) ? "--bins --lib" : "--lib";
 }
 
+/** Packages that give Python's tests other names than the code has. */
+const MAKES_NAMES = /^\s*(from|import)\s+(parameterized|ddt|testscenarios|absl\.testing)\b/m;
+
 export const RUNNERS = [
   {
     id: "cargo",
@@ -172,10 +175,10 @@ export const RUNNERS = [
   // Without names it runs only files called as it expects, so a whole run names them all.
   { id: "node", named: true, dir: (repo, path) => (JS.test(path) && /['"]node:test['"]/.test(repo.text(path)) ? "" : undefined), commands: byFile("node --test", asGlob), whole: byFile("node --test", asGlob), failed: tapFailed },
   {
+    // Without a name the whole file is meant; so it is for a test that is made while running, and so has another name there.
     id: "pytest",
     dir: (repo, path) => (path.endsWith(".py") ? (packageOf(path, "pyproject.toml", repo.has) ?? "") : undefined),
-    // Without a name the whole file is meant.
-    commands: (dir, tests) => [inDir(dir, `pytest ${(tests.length <= MAX_NAMES ? tests.map((t) => under(dir, t.file) + (t.name ? `::${t.name.replace(/~\d+$/, "").replaceAll(".", "::")}` : "")) : [...new Set(tests.map((t) => under(dir, t.file)))]).map(pathArg).join(" ")}`)],
+    commands: (dir, tests, repo) => [inDir(dir, `pytest ${(tests.length <= MAX_NAMES ? tests.map((t) => under(dir, t.file) + (t.name && !t.name.startsWith("(") && !MAKES_NAMES.test(repo.text(t.file)) ? `::${t.name.replace(/~\d+$/, "").replaceAll(".", "::")}` : "")) : [...new Set(tests.map((t) => under(dir, t.file)))]).map(pathArg).join(" ")}`)],
     whole: wholeOf("pytest"),
     failed: pytestFailed,
   },

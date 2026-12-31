@@ -5,9 +5,10 @@
  * library is external and is no link. Pure functions over what symbols.mjs read. Standard library only.
  */
 import { posix } from "node:path";
-import { resolvePy } from "./extract.mjs";
 import { isTestPath } from "./files.mjs";
+import { LANGUAGES } from "./languages.mjs";
 import { finder, relaxed, SETS_TESTS } from "./modules.mjs";
+import { gitCanRun, harmless, startedBy } from "./starts.mjs";
 import { TEST_SETTING } from "./symbols.mjs";
 
 /** Names the languages' own libraries give to so much that a repository's one method of that name proves nothing. */
@@ -40,13 +41,13 @@ const bare = (name) => name.split(/\.|::/).at(-1);
 
 function index(files) {
   const byName = new Map(); // path -> name -> symbol index
-  const methods = { js: new Map(), rust: new Map(), python: new Map() };
+  const methods = { js: new Map(), rust: new Map() };
   for (const [path, f] of files) {
     const names = new Map();
     f.symbols.forEach((s, i) => {
       if (s.kind === "test" || s.kind === "suite") return;
       if (!names.has(s.name)) names.set(s.name, i);
-      if (s.kind === "method") push(methods[f.lang], bare(s.name), { path, i });
+      if (s.kind === "method" && methods[f.lang]) push(methods[f.lang], bare(s.name), { path, i });
     });
     byName.set(path, names);
   }
@@ -262,6 +263,10 @@ export function rustPlaces(files, manifests, crates) {
       const named = kind && part.match(/^\s*path\s*=\s*["']([^"']+)["']/m)?.[1];
       const file = named && posix.join(dir, named);
       if (file && files.has(file) && !starts.has(file)) starts.set(file, kind === "lib" ? dir : file);
+    }
+    for (const x of inlineTargets(text)) {
+      const file = x.path && posix.join(dir, x.path);
+      if (file && files.has(file) && !starts.has(file)) starts.set(file, file);
     }
   }
   const seen = new Set();
@@ -628,51 +633,49 @@ function rustResolver(files, manifests, crates, crateOf) {
   return { resolve: known, told, foreign, begins, follow: followed, gaveUp, context, method, each, joined, symbol, turns, reads, lost, alike, builders };
 }
 
-// ---------------------------------------------------------------- Python
-
-function pyResolver(files, set, ix) {
-  const local = (path, name) => {
-    const own = ix.byName.get(path)?.get(name);
-    if (own !== undefined) return { path, i: own };
-    for (const imp of files.get(path)?.imports ?? []) {
-      const dots = imp.spec.match(/^\.*/)[0].length;
-      const mod = imp.spec.slice(dots);
-      const named = imp.names.find((n) => n.local === name);
-      if (named) {
-        const sub = resolvePy({ dots, mod: mod ? `${mod}.${named.imported}` : named.imported, names: [] }, path, set)[0];
-        const home = resolvePy({ dots, mod, names: [] }, path, set)[0] ?? (dots && !mod ? posix.join(posix.dirname(path), "__init__.py") : undefined);
-        const i = home ? ix.byName.get(home)?.get(named.imported) : undefined;
-        if (i !== undefined) return { path: home, i };
-        return sub ? { path: sub, namespace: true } : { external: true };
-      }
-      if (imp.module === name) {
-        const target = resolvePy({ dots, mod, names: [] }, path, set)[0];
-        return target ? { path: target, namespace: true } : { external: true };
-      }
-    }
-    return null;
-  };
-  return { local };
-}
-
 // ----------------------------------------------------------------
 
-/** The files a test tool's settings in JSON name: those of `jest` in a package.json, and a file of the tool's own. */
+/**
+ * The files a test tool's settings name: those of `jest` in a package.json, a file of the tool's own, and what bun loads first. `roots`:
+ * where `<rootDir>` is, when they move it.
+ */
 function settingsOf(path, text) {
-  const all = relaxed(text);
   const out = [];
+  const roots = [];
+  if (path.endsWith(".toml")) {
+    for (const [, said] of String(text ?? "").matchAll(/^[ \t]*preload[ \t]*=[ \t]*(\[[^\]]{0,4000}\]|"[^"\n]*"|'[^'\n]*')/gm)) out.push(...[...said.replace(/#.*$/gm, "").matchAll(/["']([^"'\n]+)["']/g)].map((m) => m[1]));
+    return { out, roots };
+  }
+  const all = relaxed(text);
   const walk = (value) => {
     for (const [key, v] of Object.entries(value && typeof value === "object" ? value : {})) {
-      if (TEST_SETTING.test(key)) out.push(...[v].flat(2).filter((s) => typeof s === "string"));
+      if (key === "rootDir" && typeof v === "string") roots.push(v);
+      else if (TEST_SETTING.test(key)) out.push(...[v].flat(2).filter((s) => typeof s === "string"));
       else walk(v);
     }
   };
   for (const part of path.endsWith("package.json") ? [all?.jest, all?.mocha, all?.ava, all?.vitest] : [all]) walk(part);
-  return out;
+  return { out, roots };
 }
 
+/** Whether a package tells mocha that its test files give their tests: `module.exports = { "adds": function () { … } }`. */
+const exportsUi = (path, text) => (/(^|\/)package\.json$/.test(path) ? relaxed(text)?.mocha?.ui === "exports" || /(--ui|-u)[ =]+exports\b/.test(text) : /(^|\/)\.mocharc\.jsonc?$/.test(path) && relaxed(text)?.ui === "exports");
+
+/** Files of settings that take in one another are followed through this many. */
+const MOST_SETTINGS = 50;
+/** A script that starts others is followed this far. */
+const DEEPEST_SCRIPT = 5;
+/** Files that hold settings of a test tool, by their name: another one can take them in. */
+const CONFIG = /(^|[._-])(config|workspace|preset|mocharc|vitest|jest|vite)([._-]|$)/i;
+
 /** Tools that bring the repository's own names into a file with no import that says so. */
-const BRINGS_NAMES = /"(nuxt|unplugin-auto-import|wxt)"\s*:/;
+const BRINGS_NAMES = /"(nuxt|@nuxt\/kit|nitropack|nitro|unimport|unplugin-auto-import|wxt)"\s*:/;
+/** `bin = [{ name = "cart", path = "tools/cart.rs" }]`, which stands before the first section of a Cargo.toml: [{ kind, name, path }]. */
+function inlineTargets(text) {
+  const head = text.slice(0, text.search(/^[ \t]*\[/m) >>> 0);
+  const said = (one, key) => one.match(new RegExp(`\\b${key}\\s*=\\s*["']([^"']+)["']`))?.[1];
+  return [...head.matchAll(/^[ \t]*(bin|example|test|bench)[ \t]*=[ \t]*\[((?:[^[\]]|\[[^[\]]{0,2000}\]){0,20000})\]/gm)].flatMap(([, kind, list]) => [...list.matchAll(/\{([^{}]{0,2000})\}/g)].map(([, one]) => ({ kind, name: said(one, "name"), path: said(one, "path") })));
+}
 /** The programs of the repository's crates: name -> the files those of that name begin in. An example is one, under `example <name>`. */
 function programsOf(manifests, files) {
   const all = new Map();
@@ -690,10 +693,23 @@ function programsOf(manifests, files) {
       const shown = p.startsWith(own("examples/")) && p.slice(own("examples/").length).match(/^([^/]+?)(?:\.rs|\/main\.rs)$/)?.[1];
       if (shown) out.set(`example ${shown}`, p);
     }
+    for (const x of inlineTargets(text)) if (x.name && x.path && /^(bin|example)$/.test(x.kind)) out.set(x.kind === "bin" ? x.name : `example ${x.name}`, own(x.path));
     for (const s of parts.filter((x) => x.startsWith("[[bin]]"))) if (said(s, "name") && said(s, "path")) out.set(said(s, "name"), own(said(s, "path")));
     for (const s of parts.filter((x) => x.startsWith("[[example]]"))) if (said(s, "name") && said(s, "path")) out.set(`example ${said(s, "name")}`, own(said(s, "path")));
   }
   return all;
+}
+
+/** The files among the tests that give their tests to mocha, with a test for each, where the package's settings say so (ODIN-1154). */
+function withExported(files, manifests, all) {
+  const some = [...files].filter(([, f]) => f.exported);
+  if (!some.length) return files;
+  // A setting in YAML is not read: it can say so.
+  const dirs = [...Object.entries(manifests).filter(([p, text]) => exportsUi(p, text)).map(([p]) => p), ...[...files].filter(([, f]) => f.exportsUi).map(([p]) => p), ...[...all].filter((p) => /(^|\/)(\.mocharc\.ya?ml|test\/mocha\.opts)$/.test(p)).map((p) => p.replace(/test\/mocha\.opts$/, "x"))].map((p) => posix.dirname(p));
+  if (!dirs.length) return files;
+  const out = new Map(files);
+  for (const [p, f] of some) if (dirs.some((dir) => dir === "." || p.startsWith(`${dir}/`))) out.set(p, { ...f, symbols: [...f.symbols, f.exported] });
+  return out;
 }
 
 /**
@@ -703,6 +719,16 @@ function programsOf(manifests, files) {
  * top level. `cut`: what is reached cannot be told.
  */
 export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = {}) {
+  files = withExported(files, manifests, all);
+  // The languages with a module of their own tell where their references lead themselves (ODIN-1151).
+  const linkers = new Map(); // a language -> link(path, sink)
+  for (const [lang, own] of Object.entries(LANGUAGES)) {
+    const some = new Map([...files].filter(([, f]) => f.lang === lang));
+    if (!some.size) continue;
+    const told = own.repository(some, { manifests, all });
+    linkers.set(lang, told.link);
+    files = new Map([...files, ...told.files]);
+  }
   const set = new Set(files.keys());
   const where = finder({ manifests, set, all: new Set([...all, ...set]) });
   /** The package a file is in: a file that is no code (`prices.json`) counts for its own as a whole, and is a link from any other. */
@@ -712,7 +738,6 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
   };
   const ix = index(files);
   const js = jsResolver(files, where, ix);
-  const py = pyResolver(files, set, ix);
   const crates = cratesOf(manifests);
   const { sight, crateOf } = rustSight(manifests, crates);
   const rust = rustResolver(files, manifests, crates, crateOf);
@@ -724,37 +749,152 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
     f.symbols.forEach((s, i) => s.kind !== "test" && s.kind !== "suite" && push(same, `${(s.mod ?? []).join("::")} ${s.name}`, i));
     for (const list of same.values()) if (list.length > 1) for (const i of list) twins.set(`${p} ${i}`, list);
   }
-  /** What runs before every test of a package: the files its tools' settings name, and those called so. */
-  const setups = new Map();
-  const setup = (s, p) => where(s.replace(/^<rootDir>\//, "./").replace(/^(?![./@~#])/, "./"), p)?.path;
+  /**
+   * What runs before every test of a package: the files its tools' settings name, and those called so. What settings name counts for the
+   * packages below, too: a workspace has them once, at its top (ODIN-1154).
+   */
+  const setups = new Map(); // a package's folder -> the files called so
+  const firsts = new Map(); // a folder with settings -> the files they name
+  const untold = new Set(); // a folder whose settings name one that cannot be told
+  const setup = (s, p, roots = []) => {
+    const from = /^<rootDir>/.test(s) || /^\./.test(s) ? ["", ...roots.filter(Boolean).map((r) => r.replace(/^<rootDir>\/?/, ""))] : [""];
+    const rest = s.replace(/^<rootDir>\/?/, "./");
+    // `environment: "build"` is a word, and no path that leads nowhere.
+    return from.filter(() => /\//.test(s) || where(`./${s}`, p)?.path).map((r) => where(r ? `./${posix.join(r, rest)}` : rest.replace(/^(?![./@~#])/, "./"), p)).filter(Boolean);
+  };
+  const runsFirst = (dir, hits) => {
+    if (!hits.some((h) => h.path) && hits.some((h) => h.lost)) untold.add(dir);
+    for (const { path: q } of hits) if (q && !firsts.get(dir)?.includes(q)) push(firsts, dir, q);
+  };
   for (const [p, text] of Object.entries(manifests)) {
     if (!SETS_TESTS.test(p)) continue;
-    for (const s of settingsOf(p, text)) {
-      const q = setup(s, p);
-      if (q && !setups.get(home(p))?.includes(q)) push(setups, home(p), q);
-    }
+    const { out: said, roots } = settingsOf(p, text);
+    for (const s of said) runsFirst(home(p), setup(s, p, roots));
   }
+  /** What the settings in a file, and in those it takes in, name for the folder `dir`. */
+  const settled = (p, dir, seen) => {
+    if (seen.has(p)) return;
+    if (seen.size >= MOST_SETTINGS) return void untold.add(dir);
+    seen.add(p);
+    const f = files.get(p);
+    if (f.untold || (f.roots?.includes(null) && f.setups?.some((s) => /^(<rootDir>|\.)/.test(s.said ?? "")))) untold.add(dir);
+    for (const s of f.setups ?? []) {
+      if (s.said !== undefined) {
+        runsFirst(dir, setup(s.said, p, f.roots));
+        continue;
+      }
+      // A constant of another file: what its own text names.
+      const hit = js.local(p, s.from);
+      const texts = hit?.i === undefined ? [] : files.get(hit.path).refs.filter((r) => r.from === hit.i && /^(file|script|module)$/.test(r.kind) && r.name);
+      for (const r of texts) runsFirst(dir, setup(r.name, hit.path));
+      if (s.sure && !texts.length && !hit?.external) untold.add(dir);
+    }
+    for (const spec of new Set([...f.imports.map((m) => m.spec), ...f.exports.map((e) => e.from).filter(Boolean)])) {
+      const q = where(spec, p)?.path;
+      if (q && files.get(q)?.lang === "js" && (files.get(q).setups || files.get(q).untold || CONFIG.test(posix.basename(q)))) settled(q, dir, seen);
+    }
+  };
   for (const [p, f] of files) {
     if (f.lang !== "js") continue;
-    const named = (f.setups ?? []).map((s) => setup(s, p));
-    for (const q of [...named, /^(setup[._-]?tests?|(vitest|jest|tests?)[._-]setup)\.[cm]?[jt]sx?$/i.test(posix.basename(p)) || (isTestPath(p) && /^setup\.[cm]?[jt]sx?$/.test(posix.basename(p))) ? p : null]) if (q && !setups.get(home(p))?.includes(q)) push(setups, home(p), q);
+    if (f.setups || f.untold || CONFIG.test(posix.basename(p))) settled(p, home(p), new Set());
+    for (const q of [/^(setup[._-]?tests?|(vitest|jest|tests?)[._-]setup)\.[cm]?[jt]sx?$/i.test(posix.basename(p)) || (isTestPath(p) && /^setup\.[cm]?[jt]sx?$/.test(posix.basename(p))) ? p : null]) if (q && !setups.get(home(p))?.includes(q)) push(setups, home(p), q);
   }
+  /** The packages a file is in, from its own folder up. */
+  const above = (p) => {
+    const dirs = [];
+    for (let dir = posix.dirname(p); dir !== "."; dir = posix.dirname(dir)) dirs.push(dir);
+    return [...dirs, ""];
+  };
   const called = new Map(); // a file's last name -> the files called so
   for (const p of files.keys()) push(called, posix.basename(p), p);
-  /** The files a text in the code can name: beside it, from its package or from the top; else those that end so, while they are few. */
-  const spelled = (said, from, runs) => {
+  /** Where a path in a file can begin: beside it, in its package, at the top, and in the folder the program is started in. */
+  const spots = (name, from, cwd) => [...new Set([...(cwd === undefined ? [] : [posix.join(posix.dirname(from), cwd, name)]), posix.join(posix.dirname(from), name), posix.join(home(from), name), posix.normalize(name)])];
+  /** What stands at a path of the repository, as an import finds it: a file, or the source of one that is built. */
+  const standing = (p) => (p.startsWith("..") ? null : where(`./${p}`, "x"));
+  /**
+   * The files a text in the code can name: beside it, from its package or from the top; else those that end so, while they are few. Null
+   * where that cannot be told: one of many, and a program built from a source that is not called so (`dist/cli.js` of `src/main.ts`).
+   */
+  const spelled = (said, from, { runs, node, cwd, open } = {}) => {
     const name = said.replace(/^\/+/, ""); // `${root}/src/cli.js`: what stands before it is not read
-    const near = [posix.join(posix.dirname(from), name), posix.join(home(from), name), posix.normalize(name)].filter((p) => files.has(p));
+    const near = spots(name, from, cwd).filter((p) => files.has(p));
     const tail = name.replace(/^(\.{0,2}\/)+/, "");
     const ends = () => (called.get(posix.basename(name)) ?? []).filter((p) => p === tail || p.endsWith(`/${tail}`));
     // What was built is not in the repository: what it is built from is.
     const made = near.length ? [] : [posix.join(posix.dirname(from), name), posix.join(home(from), name)].map((p) => !p.startsWith("..") && where(`./${p}`, "x")?.path).filter(Boolean);
     // Behind a variable it can stand in any folder, as the name alone of a program does: `join(bin, "cli.js")`.
-    const any = said !== name || (runs && !name.includes("/"));
+    const any = said !== name || open || (runs && !name.includes("/"));
     const some = [...new Set(near.length && any && (runs || ends().length <= 3) ? [...near, ...ends()] : near.length ? near : made.length ? made : ends())];
-    if (some.length > 3) return runs ? null : []; // One of many: which cannot be told.
+    if (some.length > 3) return runs || (node && open) ? null : []; // One of many: which cannot be told.
+    if (!some.length && (runs || node) && spots(name, from, cwd).some((p) => standing(p)?.lost && !standing(p).folder)) return null;
     return some.filter((p) => p !== from);
   };
+  // ---- what a file starts by a name (ODIN-1154): a script of a package, a program of one, a folder
+  const packs = new Map(); // a package's folder -> its package.json
+  for (const [p, text] of Object.entries(manifests)) if (posix.basename(p) === "package.json") packs.set(posix.dirname(p) === "." ? "" : posix.dirname(p), relaxed(text) ?? {});
+  const bins = new Map(); // a program's name -> the files the repository's packages give for it
+  for (const [dir, json] of packs) {
+    const bin = json.bin;
+    const several = typeof bin === "string" ? [[posix.basename(String(json.name ?? "")), bin], [String(json.name ?? ""), bin]] : Object.entries(bin && typeof bin === "object" ? bin : {});
+    for (const [name, file] of several) if (name && typeof file === "string") push(bins, name, posix.join(dir, file));
+  }
+  const LOST = { paths: [], cut: true };
+  const joinedUp = (several) => ({ paths: [...new Set(several.flatMap((x) => x.paths))], cut: several.some((x) => x.cut) });
+  /** A program, a module or a folder that is run, each spot it can stand at: { paths, cut }. */
+  const runAt = (places) => {
+    if (places.some((p) => plain.has(p))) return LOST;
+    const hits = places.map(standing).filter(Boolean);
+    const paths = hits.flatMap((h) => (h.path ? [h.path, ...(h.also ?? [])] : []));
+    return { paths, cut: !paths.length && hits.some((h) => h.lost) };
+  };
+  /** What is really started stands somewhere: where nothing does, another word was meant, or it is made as the tests run. */
+  const standsSomewhere = (to) => (to.paths.length ? to : LOST);
+  const ownBin = (name) => (bins.has(name) ? joinedUp(bins.get(name).map((p) => (files.has(p) ? { paths: [p] } : ((x) => (x.paths.length ? x : LOST))(runAt([p]))))) : null);
+  /** What a script of the package in `dir` runs. Null where it has none of that name. */
+  const ownScript = (dir, name, depth = 0) => {
+    const scripts = packs.get(dir)?.scripts;
+    if (typeof scripts?.[name] !== "string") return null;
+    if (depth > DEEPEST_SCRIPT) return LOST;
+    const from = dir ? `${dir}/package.json` : "package.json";
+    return joinedUp([`pre${name}`, name, `post${name}`].filter((n) => typeof scripts[n] === "string").map((n) => {
+      const { found, cut, other } = startedBy(scripts[n]);
+      if (cut || other || /(^|[\s;&|])cd\s/.test(scripts[n])) return LOST;
+      return joinedUp(found.map((x) => {
+        if (x.away) return LOST;
+        if (x.kind === "npm") return ownScript(dir, x.name, depth + 1) ?? (x.program && ownBin(x.name)) ?? LOST;
+        if (x.kind === "bin") return ownBin(x.name) ?? (harmless(x.name) ? { paths: [] } : LOST);
+        if (x.kind === "git") return gitCanRun(files) ? LOST : { paths: [] };
+        if (x.kind === "script") return standsSomewhere(runAt([posix.join(dir, x.name)]));
+        const ran = spelled(x.name, from, { runs: true });
+        return ran?.length ? { paths: ran } : LOST;
+      }));
+    }));
+  };
+  /** What a reference of the kind npm, bin or script leads to, from the file `path`. */
+  const startedAt = (ref, path) => {
+    const at = ref.cwd === undefined ? null : posix.join(posix.dirname(path), ref.cwd);
+    if (ref.kind === "git" || (ref.kind === "bin" && ref.name === "git")) return !ref.text && (ref.kind === "git" ? gitCanRun(files) : files.get(path).gitEnv) ? LOST : { paths: [] };
+    if (ref.kind === "bin") return ownBin(ref.name) ?? (ref.text || harmless(ref.name) ? { paths: [] } : LOST);
+    if (ref.kind === "npm") {
+      if (ref.away || ref.open || !/^[\w:.@/-]+$/.test(ref.name)) return LOST;
+      const dirs = at === null ? [home(path), ""] : [home(posix.join(at, "x"))];
+      const some = [...new Set(dirs)].map((dir) => ownScript(dir, ref.name)).filter(Boolean);
+      if (some.length) return joinedUp(some);
+      return ref.program ? startedAt({ ...ref, kind: "bin" }, path) : ref.text ? { paths: [] } : LOST;
+    }
+    // `node .` is the folder it is started in, never the one its text stands in.
+    const here = /^(\.\/*)+$/.test(ref.name);
+    if (ref.open && !ref.name.startsWith("/")) return LOST;
+    const to = runAt((here ? (at === null ? [home(path) || ".", "."] : [at]) : spots(ref.name.replace(/^\/+/, ""), path, ref.cwd)).map((p) => posix.normalize(p)));
+    return ref.text ? to : standsSomewhere(to);
+  };
+  /** The files that end so without their ending: `join(cli, "bin/cart")` in a folder the code works out. */
+  const endings = (name) => {
+    const tail = name.replace(/^(\.{0,2}\/)+/, "");
+    if (!bareNames) for (const p of [...files.keys(), ...plain]) push((bareNames ??= new Map()), posix.basename(p).replace(/\.\w+$/, ""), p);
+    return (bareNames?.get(posix.basename(tail)) ?? []).filter((p) => ((x) => x === tail || x.endsWith(`/${tail}`))(p.replace(/\.\w+$/, "")));
+  };
+  let bareNames;
   const programs = programsOf(manifests, files);
   /** The folder of the crate a file is in. */
   const crateDir = (p) => {
@@ -858,7 +998,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         const hit = rust.resolve([name].flat(), rust.context(path, symbolOf(from)));
         return hit && !hit.external ? hit : null;
       }
-      const hit = (f.lang === "js" ? js : py).local(path, name);
+      const hit = js.local(path, name);
       return hit && hit.i !== undefined ? hit : null;
     };
     /**
@@ -1022,7 +1162,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
       // Then in what it extends.
       for (const x of files.get(type.path).refs) {
         if (x.from !== type.i || x.kind !== "extends") continue;
-        const parent = f.lang === "js" ? js.parent(type.path, x) : py.local(type.path, x.name);
+        const parent = js.parent(type.path, x);
         const hit = parent && parent.i !== undefined ? methodOf(parent, name, seen) : null;
         if (hit) return hit;
       }
@@ -1055,7 +1195,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
       const t = typeNamed(type, from);
       const hit = t && sym(t).kind === "class" && methodOf(t, name);
       if (hit) return { ...hit, sure: "inferred" };
-      return !t && BUILT_IN.test(type) && !(f.lang === "js" ? js : py).local(path, type) ? { external: true } : byNameOnly(name);
+      return !t && BUILT_IN.test(type) && !js.local(path, type) ? { external: true } : byNameOnly(name);
     };
 
     const orOthers = (hit, others) => hit && { ...hit, others };
@@ -1101,12 +1241,10 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         if (!hit || hit.external) return { open: !proven(segs, hit) || (segs.length > 1 && lent.any.has(ref.name)), ...(local ? { value: true } : { external: true }) };
         return { ...hit, sure: "certain" };
       }
-      const names = f.lang === "js" ? js : py;
       if (ref.member) {
         const parts = ref.receiver.split(".");
-        const self = f.lang === "js" ? "this" : "self";
         const owner = holder?.owner ?? (holder?.kind === "class" ? holder.name : null);
-        if (parts[0] === "super" && parts.length === 1 && f.lang === "js") {
+        if (parts[0] === "super" && parts.length === 1) {
           const cls = ix.byName.get(path).get(owner);
           const parents = f.refs.filter((x) => x.kind === "extends" && x.from === cls);
           const all = parents.map((x) => js.parent(path, x));
@@ -1117,7 +1255,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
           // What it extends has none, or is a library's; one made while running (`extends mixed(Base)`) can be any.
           return all.length && all.every((p) => p && (p.external || p.i !== undefined)) ? { external: true } : byNameOnly(ref.name);
         }
-        if (parts[0] === self && owner) {
+        if (parts[0] === "this" && owner) {
           const cls = ix.byName.get(path).get(owner);
           if (parts.length === 1 && cls !== undefined) {
             const hit = methodOf({ path, i: cls }, ref.name);
@@ -1134,18 +1272,14 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         // `let s = new A(); s = new B()`, or a stand-in given for an `A`: whichever has the method can be meant, too.
         if (said?.type) return orOthers(onType(said.type, ref.name, from), !said.fixed);
         if (head !== "?" && !mine(head)) {
-          const base = names.local(path, head);
+          const base = js.local(path, head);
           if (base?.external) return base;
-          if (base?.namespace && f.lang === "js") {
+          if (base?.namespace) {
             const { hit, left } = js.through(base, [...parts.slice(1), ref.name]);
             if (hit?.namespace) return { local: true, all: hit.path };
             if (hit && !hit.external && !left.length) return { ...hit, sure: "certain" };
             const own = left.length === 1 && hit?.i !== undefined && sym(hit).kind === "class" && methodOf(hit, ref.name);
             return own ? { ...own, sure: "certain" } : hit?.external ? hit : byNameOnly(ref.name);
-          }
-          if (base?.namespace && parts.length === 1) {
-            const hit = py.local(base.path, ref.name);
-            return hit && (hit.i !== undefined || hit.top) ? { ...hit, sure: "certain" } : { external: true };
           }
           if (base && base.i !== undefined && parts.length === 1 && sym(base).kind === "class") {
             const hit = methodOf(base, ref.name);
@@ -1156,15 +1290,15 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         return byNameOnly(ref.name);
       }
       const own = mine(ref.name);
-      let hit = f.lang === "js" && ref.receiver ? js.parent(path, ref) : names.local(path, ref.name);
-      const given = !hit && f.lang === "js" ? brought.get(ref.name) : undefined;
+      let hit = ref.receiver ? js.parent(path, ref) : js.local(path, ref.name);
+      const given = !hit ? brought.get(ref.name) : undefined;
       if (given) hit = given[0].all ? { local: true, all: given[0].all } : { ...given[0], also: given.slice(1).filter((x) => !x.all), sure: "guessed" };
       if (given && (!own || given[0].all)) return hit;
       if (own && !(holder && holder.name === ref.name)) return ours(hit) ?? (!own.some((l) => l.fn) && (ref.kind === "call" || ref.kind === "new") ? { value: true } : { local: true });
       if (!hit) return { external: true };
       if (hit.external) return hit;
       // A module handed on as one value (`run(api)`): whoever gets it may use all of it.
-      if (hit.namespace && f.lang === "js") return { local: true, all: hit.path };
+      if (hit.namespace) return { local: true, all: hit.path };
       return hit.i === undefined && !hit.top ? { local: true } : { ...hit, sure: "certain" };
     };
 
@@ -1243,7 +1377,29 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
     };
     // A type is gone once built: taking one in loads nothing.
     if (f.lang === "js") for (const m of [...f.imports.map((i) => ({ ...i, from: i.spec })), ...f.exports]) if (m.from && !m.type) load(-1, m.from, m.line);
-    if (f.lang === "js" && f.symbols.some((s) => s.kind === "test")) for (const p of setups.get(home(path)) ?? []) if (p !== path) put(-1, { path: p, top: true }, "uses", 1);
+    const linker = linkers.get(f.lang);
+    const held = linker ? [] : f.refs;
+    if (linker) {
+      const maybeOf = (from) => (from >= 0 ? maybe[from] : topMaybe);
+      linker(path, {
+        put,
+        maybe: (from, name) => maybeOf(from).add(name),
+        cut: (from) => cut.add(from),
+        count(what, from) {
+          counts[what] += 1;
+          if (what !== "unknown") return;
+          if (from >= 0) unknown[from] += 1;
+          else topUnknown += 1;
+        },
+        spelled,
+        all,
+      });
+    }
+    if (f.lang === "js" && f.symbols.some((s) => s.kind === "test")) {
+      const over = above(path);
+      if (over.some((dir) => untold.has(dir))) cut.add(-1);
+      for (const p of new Set([...(setups.get(home(path)) ?? []), ...over.flatMap((dir) => firsts.get(dir) ?? [])])) if (p !== path) put(-1, { path: p, top: true }, "uses", 1);
+    }
 
     const rounds = f.lang === "rust" ? rust.turns(path) : 1;
     if (f.lang === "rust" && rust.lost.has(path)) cut.add(-1);
@@ -1253,7 +1409,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
       if (rust.gaveUp()) cut.add(asker);
       asker = next;
     };
-    for (const [round, ref] of Array.from({ length: rounds }, (_, n) => f.refs.map((x) => [n, x])).flat()) {
+    for (const [round, ref] of Array.from({ length: rounds }, (_, n) => held.map((x) => [n, x])).flat()) {
       if (f.lang === "rust") settle(ref.from);
       if (f.lang === "rust") rust.reads(path, round);
       if (ref.loose && !ix.methods.js.has(ref.name) && !brought.has(ref.receiver.split(".")[0])) continue;
@@ -1264,7 +1420,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         continue;
       }
       if (ref.kind === "file") {
-        const named = spelled(ref.name, path, ref.runs);
+        const named = spelled(ref.name, path, ref);
         if (!named) cut.add(ref.from);
         for (const p of named ?? []) whole(ref.from, p, ref.line);
         continue;
@@ -1275,8 +1431,27 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         const near = called.filter((p) => crateDir(p) === own);
         const run = ["", "*"].includes(ref.name) ? [...programs.values()].flat().filter((p) => ref.name || crateDir(p) === own) : near.length ? near : called;
         for (const p of run) whole(ref.from, p, ref.line);
-        if (ref.name === "?" || (!ref.name && !run.length)) cut.add(ref.from);
+        if (ref.name === "?" || (!ref.name && !run.length) || (ref.name === "git?" && gitCanRun(files))) cut.add(ref.from);
         continue;
+      }
+      if (ref.kind === "started") {
+        // A constant of another file: what that names is linked through it, when it says a file.
+        const to = js.local(path, ref.name);
+        const said = to?.i === undefined ? [] : files.get(to.path).refs.filter((r) => r.from === to.i);
+        const told = said.filter((r) => (r.kind === "file" && spelled(r.name, to.path, { ...r, runs: true })) || (r.kind === "script" && !standsSomewhere(runAt(spots(r.name, to.path))).cut) || (r.kind === "module" && r.name));
+        if (!to?.external && (!told.length || said.some((r) => (r.kind === "file" && !spelled(r.name, to.path, { ...r, runs: true })) || (r.kind === "module" && !r.name)))) cut.add(ref.from);
+        continue;
+      }
+      if (ref.kind === "npm" || ref.kind === "bin" || ref.kind === "git" || (ref.kind === "script" && ref.node)) {
+        const to = startedAt(ref, path);
+        if (to.cut) cut.add(ref.from);
+        for (const p of to.paths) if (p !== path) whole(ref.from, p, ref.line);
+        continue;
+      }
+      if (ref.kind === "script" && ref.open && ref.name.includes("/")) {
+        const several = endings(ref.name).filter((p) => p !== path);
+        if (several.some((p) => plain.has(p)) || (several.length > 3 && ref.module)) cut.add(ref.from);
+        else if (several.length <= 3) for (const p of several) whole(ref.from, p, ref.line);
       }
       if (ref.kind === "script") {
         const near = [...new Set([posix.join(posix.dirname(path), ref.name), posix.join(home(path), ref.name), posix.join(ref.name)])];

@@ -1,21 +1,25 @@
 #!/usr/bin/env node
 /**
  * /odin:check: one check command and one test command for a repository, found from its own files (ODIN-1142, FL-09).
- *   node check.mjs check [--root <dir>]                                      types and lint, as the project itself runs them
+ *   node check.mjs check [--root <dir>] [--all]                              types and lint, as the project itself runs them; --all: also what the change cannot reach
  *   node check.mjs test --project <id> [--session <S-XXXXXX>] [--all]        what failed last time, then what the change reaches; --all: then every test
  * Told: a short result. The full output and the list of failed tests stay on this machine, readable by this person only. ODIN hears what
  * `tests.mjs` sends and nothing else; when it cannot be asked, every test runs. Standard library only.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { nameOf, topOf } from "./change.mjs";
+import { changeOf, nameOf, topOf } from "./change.mjs";
 import { sha256 } from "./files.mjs";
 import { relaxed } from "./modules.mjs";
+import { asked as askedSo, problemsOf, said as saidOf } from "./problems.mjs";
+import { follow, keptIn, receipts } from "./reads.mjs";
 import { commandsFor, endedOf, inDir as at, onMap, pathArg, readable } from "./runner.mjs";
+import { jobOf } from "./send.mjs";
+import { testSettings } from "./state.mjs";
 import { files, report, run as pick, scanned } from "./tests.mjs";
+import { foldersOf, typesReach, untouched } from "./types.mjs";
 
 const MAX_LINES = 30;
 const MAX_LINE = 300;
@@ -280,7 +284,7 @@ function asksParts(scripts, name, depth = 0) {
  * What asks for a package's types: `tsc`, or `vue-tsc` where the package has it. Files the compiler cannot read (`App.vue`) are errors to
  * it wherever one is taken in, so a package that holds some without a tool for them is asked nothing, and `lacks` names what would.
  */
-function typesBy({ paths, text }, dir) {
+export function typesBy({ paths, text }, dir) {
   const p = json(text(dir ? `${dir}/package.json` : "package.json"));
   if (p.dependencies?.["vue-tsc"] || p.devDependencies?.["vue-tsc"]) return { tool: "vue-tsc" };
   const start = dir ? `${dir}/` : "";
@@ -369,8 +373,35 @@ export function leftOut({ paths, text }) {
     const own = SCRIPTS.map((names) => names.filter((n) => typeof scripts(dir)[n] === "string")).filter((names) => names.length);
     const over = top.filter((t) => t === "" || dir.startsWith(`${t}/`)).flatMap((t) => ran.get(t));
     const left = own.filter((names) => !over.some((c) => runsIn(c, names, { dir, name: file(dir).name })));
-    return !left.length ? [] : [left.length === own.length ? dir : `${dir} (${left.map((names) => names[0]).join(", ")})`];
+    if (left.length) return [left.length === own.length ? dir : `${dir} (${left.map((names) => names[0]).join(", ")})`];
+    // A package with settings of its own for its types and no script for them (ODIN-1154): nothing runs that check, unless the top's own
+    // settings hold its files.
+    const alone = paths.includes(`${dir}/tsconfig.json`) && !SCRIPTS[0].some((n) => typeof scripts(dir)[n] === "string");
+    return alone && !top.filter((t) => t === "" || dir.startsWith(`${t}/`)).some((t) => holds({ paths, text }, t, dir)) ? [`${dir} (types)`] : [];
   });
+}
+
+/** Whether the settings at `top` look at the files of the package in `dir`: they name its folder, or everything. */
+function holds({ paths, text }, top, dir) {
+  const file = top ? `${top}/tsconfig.json` : "tsconfig.json";
+  if (!paths.includes(file)) return false;
+  const c = relaxed(text(file)) ?? {};
+  const inner = top ? dir.slice(top.length + 1) : dir;
+  const like = (said) => {
+    const plain = posix.normalize(String(said)).replace(/^\.\//, "").replace(/\/+$/, "");
+    const parts = plain.split("/").filter((p) => p !== ".");
+    const own = inner.split("/");
+    // Each part of the pattern against one of the path: `packages/*/src`, `**/*`.
+    for (const [k, part] of parts.entries()) {
+      if (part === "**" || k >= own.length) return true;
+      if (!new RegExp(`^${part.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*")}$`).test(own[k])) return false;
+    }
+    return true;
+  };
+  if (Array.isArray(c.references) && c.references.some((x) => posix.normalize(String(x?.path ?? "")).replace(/\/(tsconfig[\w.-]*\.json)?$/, "") === inner)) return true;
+  // An `exclude` that names one of the folders above it, or the package itself.
+  if (Array.isArray(c.exclude) && c.exclude.some((x) => !/\*\*|\.\w+$/.test(String(x)) && posix.normalize(String(x)).split("/").filter(Boolean).length <= inner.split("/").length && like(x))) return false;
+  return Array.isArray(c.include) ? c.include.some(like) : !Array.isArray(c.files);
 }
 
 /** The checks of a repository's top that are not started, since they may do more than look: whoever reads "checked" is told of them. */
@@ -388,9 +419,6 @@ export function notStarted({ paths, text }) {
     return [...names, ...(left ? [left] : [])].map((n) => `${n}${dir ? ` (${dir})` : ""}`);
   });
 }
-
-/** Where this machine keeps a repository's last outputs and failed tests. */
-const keptIn = (repo, env) => join(env.VILIHA_FAST_LOOP_DIR || join(homedir(), ".config", "viliha", "fast-loop"), sha256(repo).slice(0, 16));
 
 /** What may be started, and nothing else: the build and test tools the commands above are made of. */
 export const PROGRAMS = new Set(["bun", "cargo", "go", "mypy", "node", "npm", "npx", "pnpm", "pytest", "ruff", "yarn"]);
@@ -446,7 +474,8 @@ async function tried(lines, ctx) {
     // Beside the log and outside the repository: a file left in it would be a change of its own. Another check can run at the same time.
     const results = join(dirname(ctx.log), `results-${process.pid}.json`);
     rmSync(results, { force: true });
-    const r = await runs(readable(line, results), ctx);
+    const notes = ctx.kept ? follow(argv(line).args, { repo: ctx.repo, env: ctx.env, own: ctx.here.own, kept: ctx.kept, print: (t) => ctx.prints?.get(key(t)) }) : null;
+    const r = await runs(readable(line, results), notes ? { ...ctx, env: { ...ctx.env, ...notes.env } } : ctx);
     const written = existsSync(results) ? readFileSync(results, "utf8") : null;
     rmSync(results, { force: true });
     const found = endedOf(written === null ? r.text : `${r.text}\n${written}`, ctx.here, ctx.tests, { out: written ?? r.out, dir: argv(line).dir });
@@ -455,7 +484,9 @@ async function tried(lines, ctx) {
     // Where the output names its files, one that was asked for and is not among them did not run.
     const { dir, args } = argv(line);
     const left = found?.files && args.slice(1).map((a) => join(dir, a).replaceAll("\\", "/")).some((p) => ctx.tests.some((t) => t.file === p) && !found.files.includes(p));
-    if (!found || found.broken || none || left || (r.code !== 0 && !found.failed.length)) sum.broken.push(line);
+    const broken = !found || found.broken || none || left || (r.code !== 0 && !found.failed.length);
+    if (broken) sum.broken.push(line);
+    notes?.done(onMap(found?.passed ?? [], ctx.here, ctx.tests, { one: true }).filter((t) => t.name), onMap(found?.failed ?? [], ctx.here, ctx.tests), !broken);
     // Where each failed test says why, the rest of the output adds nothing, unless something else went wrong, too.
     if (found?.why) sum.why.push(...found.why);
     if (r.code !== 0 && (!found?.why || found.broken)) sum.text += `${r.text}\n`;
@@ -472,6 +503,39 @@ async function tried(lines, ctx) {
   return sum;
 }
 
+/** The folder whose files a check of types looks at, where ODIN wrote that check itself; undefined for any other command. */
+const typesOf = (line) => {
+  const { dir, args } = argv(line);
+  if (args[0] !== "npx" || !/^(vue-)?tsc$/.test(args[1])) return undefined;
+  const p = args[args.indexOf("-p") + 1];
+  const own = args.includes("-p") ? posix.join(dir || ".", posix.dirname(p)) : dir;
+  return own === "." ? "" : own;
+};
+/** Of these checks, those for types that nothing this change touched can fail (ODIN-1150). None in a pipeline, and none where it cannot be told. */
+function apartFrom(repo, lines, { paths, text }, env, base) {
+  if (jobOf(env) || env.CI || lines.filter((l) => typesOf(l) !== undefined).length < 2) return [];
+  try {
+    const change = changeOf(repo, { base });
+    // Seen from its last commit only: what came before it in the same push is not known.
+    return change?.files.length && !change.last ? untouched(lines, typesReach(change, { paths, text }), (line) => (typesOf(line) === undefined ? undefined : foldersOf(typesOf(line), { paths, text }))) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Some of the tests this change was not said to reach, `most` of them, the same ones for the same pick: what fails among them was missed. */
+export function sampleOf(tests, { picked, packages = [], pick, most }, runnable = () => true) {
+  const out = [];
+  const known = new Set(picked.map(key));
+  const whole = new Set(picked.filter((t) => !t.name).map((t) => t.file));
+  const rest = tests.filter((t) => !known.has(key(t)) && !whole.has(t.file) && !packages.some((p) => !p || t.file.startsWith(`${p}/`)));
+  for (const { t } of rest.map((t) => ({ t, at: sha256(`${pick}\0${key(t)}`) })).sort((a, b) => (a.at < b.at ? -1 : 1))) {
+    if (out.length >= most) break;
+    if (runnable(t)) out.push(t);
+  }
+  return out;
+}
+
 export async function run(opts, { env = process.env, ...deps } = {}) {
   const repo = topOf(resolve(opts.root ?? process.cwd()));
   if (!repo) return { error: "this folder is not in a git repository" };
@@ -485,14 +549,25 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
   const paths = execFileSync("git", ["-C", repo, "ls-files", "-z", "-c", "-o", "--exclude-standard"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).split("\0").filter((p) => p && here.has(p));
 
   if (opts.what === "check") {
-    const lines = checksOf({ paths, text: here.text });
+    const every = checksOf({ paths, text: here.text });
+    const apart = opts.all ? [] : apartFrom(repo, every, { paths, text: here.text }, env, opts.base);
+    const lines = every.filter((l) => !apart.includes(l));
     const left = leftOut({ paths, text: here.text });
     const held = notStarted({ paths, text: here.text });
-    const more = { ...(left.length ? { not_checked: left } : {}), ...(held.length ? { not_started: held } : {}) };
-    if (!lines.length) return { error: `no check was found in this repository's own files${left.length ? `; these packages have their own: ${left.join(", ")}` : ""}${held.length ? `; not started, since they may do more than look: ${held.join(", ")}` : ""}` };
+    const more = { ...(apart.length ? { not_reached: apart } : {}), ...(left.length ? { not_checked: left } : {}), ...(held.length ? { not_started: held } : {}) };
+    // Where only the change needs no check, that is the answer, and no error.
+    if (!lines.length && !apart.length) return { error: `no check was found in this repository's own files${left.length ? `; these packages have their own: ${left.join(", ")}` : ""}${held.length ? `; not started, since they may do more than look: ${held.join(", ")}` : ""}` };
     for (const [i, line] of lines.entries()) {
-      const r = await runs(line, ctx);
-      if (r.code !== 0) return { ok: false, commands: lines.slice(0, i + 1), stopped_at: line, wrong: wrong(r.text), ...more, log };
+      const { dir: at } = argv(line);
+      const { line: readableSo, read } = askedSo(line, json(here.text(at ? `${at}/package.json` : "package.json")).scripts?.lint);
+      const r = await runs(readableSo, ctx);
+      if (r.code === 0) continue;
+      const { problems, text } = problemsOf(read, r, { dir: at, own: here.own });
+      // What the tool would have shown a person, beside what it said to this program.
+      if (text) appendFileSync(log, `\n${text}\n`);
+      // Cargo's own errors, such as a build script that failed, stand beside the compiler's.
+      const words = [r.text.replace(/^\{"reason":.*$/gm, ""), text].filter(Boolean).join("\n");
+      return { ok: false, commands: lines.slice(0, i + 1), stopped_at: line, ...(problems.length ? { problems: problems.slice(0, MAX_LINES), found: problems.length } : { wrong: wrong(words) }), ...more, log };
     }
     return { ok: true, commands: lines, ...more, log };
   }
@@ -500,6 +575,8 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
   const name = opts.repo ?? nameOf(repo);
   const { tests } = scanned(repo, name);
   ctx.tests = tests;
+  const settings = testSettings(repo);
+  if (settings.reads && !jobOf(env)) ctx.kept = receipts(repo, { env, days: settings.reads_days });
   // Go keeps its own receipts and is not read by the scanner: all of its tests are asked for, and it runs those that changed.
   const go = goModules(paths).map((d) => at(d, "go test ./..."));
   const last = join(dir, "failed.json");
@@ -525,6 +602,8 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
 
   // ODIN is paused or off for this person: nothing is sent, whatever project this machine works in otherwise.
   const asked = opts.offline ? { error: "nothing was sent, as you wanted" } : await pick(opts, { env, ...deps });
+  // What ODIN says of the code each test that only reads files runs on: its receipt holds for that code.
+  ctx.prints = new Map((Array.isArray(asked.by_reads) ? asked.by_reads : []).filter((t) => typeof t?.print === "string").map((t) => [key(t), t.print]));
   const every = commandsFor(here, { tests, whole: true }, tests);
   const choice = asked.error ? every : { commands: asked.commands ?? [], apart: asked.apart ?? [], unknown: asked.unknown ?? [] };
   const all = opts.all || Boolean(asked.error) || Boolean(asked.whole);
@@ -535,12 +614,27 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
   if (rest && !stopped) r = await tried([...every.commands, ...go], ctx);
   // One left out, for a browser or for want of a tool, may be the one that would have failed.
   const complete = all && !r.broken.length && !every.unknown.length && !every.apart.length && (!opts.all || !r.failed.length || Boolean(asked.whole));
+  // In a pipeline some of the tests that were left out run all the same: one that fails was missed, and is picked from then on.
+  let sample;
+  if (jobOf(env) && settings.sample && asked.pick && !all && !r.failed.length && !r.broken.length) {
+    const out = new Set((asked.skip ?? []).map(key));
+    const some = sampleOf(tests, { picked: asked.tests.filter((t) => !out.has(key(t))), packages: (asked.packages ?? []).map((p) => p.path), pick: asked.pick, most: settings.sample }, (t) => commandsFor(here, { tests: [t] }, tests).commands.length > 0);
+    const s = some.length ? await tried(commandsFor(here, { tests: some }, tests).commands, ctx) : null;
+    // One that did not finish says nothing, and does not make the picked ones worth less.
+    if (s?.broken.length) sample = { asked: some.length, broken: s.broken };
+    else if (s) {
+      sample = { asked: some.length, failed: s.failed.length, tests: some };
+      r = { ...r, ran: r.ran + s.ran, failed: s.failed, passed: [...r.passed, ...s.passed], why: s.why, text: s.text };
+    }
+  }
   keep(r.failed);
   // A run that did not finish proves nothing, so ODIN hears nothing of it.
-  const heard = asked.pick && !r.broken.length ? await report({ ...opts, pick: asked.pick, all: complete }, { failed: r.failed, passed: r.passed }, { env, ...deps }) : null;
+  const heard = asked.pick && !r.broken.length ? await report({ ...opts, pick: asked.pick, all: complete }, { failed: r.failed, passed: r.passed, sampled: sample?.tests }, { env, ...deps }) : null;
   return told(r, {
     step: !all ? "reached by the change" : stopped ? "reached by the change; the others wait until these pass" : apart.length ? "every test but those in a browser" : "every test",
     counts: all ? undefined : asked.counts,
+    ...(sample ? { sample: { asked: sample.asked, ...(sample.broken ? { broken: sample.broken } : { failed: sample.failed }) } } : {}),
+    ...(!all && asked.read_the_same ? { read_the_same: asked.read_the_same } : {}),
     ...(!all && asked.not_shown ? { not_shown: asked.not_shown } : {}),
     ...(apart.length ? { apart } : {}),
     ...(unknown.length ? { unknown } : {}),
@@ -553,15 +647,21 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
 export function told(r) {
   if (r.error) return r.error;
   const lines = [];
-  if (r.commands) lines.push(r.ok ? `Checked: ${r.commands.join(", ")}.` : `${r.stopped_at} found something.`);
+  if (r.commands) lines.push(r.ok ? (r.commands.length ? `Checked: ${r.commands.join(", ")}.` : "Nothing here has to be checked for this change.") : `${r.stopped_at} found something.`);
   else {
     lines.push(`${r.ran} tests ran (${r.step}${r.counts ? `, ${r.counts.picked} of ${r.counts.all}` : ""}), ${r.failed.length} failed.`);
     for (const t of r.failed.slice(0, 20)) lines.push(`  failed: ${t.name || "the file did not load"} (${t.file})`);
     if (r.failed.length > 20) lines.push(`  and ${r.failed.length - 20} more`);
     for (const b of r.broken) lines.push(`  did not finish, or ran no test: ${b}`);
   }
+  if (r.read_the_same) lines.push(`${r.read_the_same} left out: they passed on this same code, and every file they read is as it was.`);
+  if (r.sample) lines.push(r.sample.broken ? `A sample of ${r.sample.asked} tests that were not picked did not finish: ${r.sample.broken.join(", ")}` : `A sample of ${r.sample.asked} tests that were not picked ran, too: ${r.sample.failed} failed.`);
+  if (r.not_reached) lines.push(`Left out, since this change cannot give an error of types there (--all runs them): ${r.not_reached.join(", ")}.`);
   if (r.not_started) lines.push(`Not started, since they may do more than look: ${r.not_started.join(", ")}. Run them yourself.`);
   if (r.not_checked) lines.push(`Not checked, since nothing at the top runs their own check: ${r.not_checked.join(", ")}.`);
+  for (const l of saidOf(r.problems ?? [], MAX_LINES)) lines.push(`  ${l}`);
+  if (r.found > (r.problems?.length ?? 0)) lines.push(`  and ${r.found - r.problems.length} more`);
+  if (r.problems?.some((p) => p.fix)) lines.push("A fix marked sure is the tool's own and keeps the meaning, as the tool says; look at one that is only suggested before you make it.");
   for (const l of r.ok ? [] : (r.wrong ?? [])) lines.push(`  ${l}`);
   for (const m of r.missed ?? []) lines.push(`Not picked by ODIN: ${m.name || "a test the map does not know"} (${m.file}). It is picked from now on for such a change.`);
   if (r.not_judged?.length) lines.push(`${r.why_not_judged} ${r.not_judged.slice(0, 20).map((m) => `${m.name || "a test the map does not know"} (${m.file})`).join(", ")}`);

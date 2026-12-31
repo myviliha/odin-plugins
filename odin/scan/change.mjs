@@ -9,6 +9,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { MAX_LINKS, MAX_SYMBOLS, scanRepo } from "./build.mjs";
 import { classify, listFiles, MAX_BYTES, MAX_CODE_BYTES, readFact, sha256 } from "./files.mjs";
 import { saidBy, tokens } from "./lex.mjs";
+import { LANGUAGES } from "./languages.mjs";
 import { langOf } from "./symbols.mjs";
 
 const git = (repo, args, encoding = "utf8") => execFileSync("git", ["-C", repo, ...args], { encoding, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], timeout: 60000 });
@@ -113,8 +114,11 @@ function past(t, i) {
   }
   return t.length;
 }
+/** What a language with a module of its own says of its files, by one word: `importEnd`, `names`, `mark` (languages.mjs). */
+const told = (what) => Object.fromEntries(Object.entries(LANGUAGES).map(([lang, l]) => [lang, l.change[what]]));
 /** The last token of the import that begins at token `i`; undefined where none does. */
 const IMPORT = {
+  ...told("importEnd"),
   js(t, i) {
     if (is(t[i - 1], ".")) return undefined;
     /** From where the module is named: that name, what is said of it, and the semicolon. */
@@ -148,8 +152,9 @@ const IMPORT = {
     return Math.min(k, t.length - 1);
   },
 };
-const COMMENT = /^(\/\/|\/\*|\*)/;
-const MARK = { js: /^@/, rust: /^#\[/ };
+const COMMENTS = /^(\/\/|\/\*|\*)/;
+const COMMENT = { ...told("comment"), js: COMMENTS, rust: COMMENTS };
+const MARK = { ...told("mark"), js: /^@/, rust: /^#\[/ };
 
 /** The parts of a list, split at the commas that stand in no bracket. */
 function parts(s) {
@@ -172,6 +177,7 @@ const renamed = (s) => {
  * module, a file run for its effect, a name handed on to others.
  */
 const NAMES = {
+  ...told("names"),
   js(text) {
     const [, clause, , from] = text.match(/^import\s+(?:type\s+)?([^'"]+?)\s*\bfrom\s*(['"])([^'"]+)\2\s*(?:with\s*\{[^}]*\})?\s*;?$/) ?? [];
     if (!clause) return null;
@@ -194,6 +200,19 @@ const NAMES = {
   },
 };
 
+/** The names a file uses anywhere but in its imports. */
+function wordsBut(lang, text) {
+  const all = tokens(text, lang).tokens;
+  const out = new Set();
+  for (let i = 0; i < all.length; i++) {
+    const end = IMPORT[lang](all, i);
+    if (end !== undefined) i = end;
+    else if (all[i].t === "id") out.add(all[i].v);
+    else if (all[i].t === "str") for (const w of words(all[i].v)) out.add(w);
+  }
+  return out;
+}
+
 /**
  * A file's text outside its definitions: its imports, one by one, and the rest as tokens, so no comment, line break or bracket alone counts
  * and nothing else is lost. And what stands right above each definition (`#[test]`, a decorator), which belongs to it.
@@ -207,7 +226,7 @@ function around(lang, text, symbols) {
     const marks = [];
     for (let n = s.line - 1; n > 0 && !taken[n]; n--) {
       const line = lines[n - 1].trim();
-      if (!MARK[lang].test(line) && !COMMENT.test(line)) break;
+      if (!MARK[lang].test(line) && !COMMENT[lang].test(line)) break;
       if (MARK[lang].test(line)) {
         marks.push(line);
         taken[n] = 2;
@@ -218,6 +237,7 @@ function around(lang, text, symbols) {
   const names = new Map();
   const others = [];
   const code = [];
+  const spoken = LANGUAGES[lang]?.change.loads ? wordsBut(lang, text) : null;
   const left = tokens(text, lang).tokens.filter((t) => !taken[t.line]);
   for (let i = 0; i < left.length; i++) {
     const end = IMPORT[lang](left, i);
@@ -227,13 +247,13 @@ function around(lang, text, symbols) {
     }
     const line = written(left.slice(i, end + 1), lang);
     const found = NAMES[lang](line);
-    if (found) for (const [name, source] of found) names.set(name, [...(names.get(name) ?? []), source].sort());
+    if (found) for (const [name, source] of found) (names.get(name) ?? names.set(name, []).get(name)).push(source);
     else others.push(line);
     i = end;
   }
   // What is loaded for its effect is loaded in the order it stands in.
   const effects = others.filter((l) => /^import\s*["']/.test(l));
-  return { names, others: [...others.filter((l) => !effects.includes(l)).sort(), ...effects].join("\n"), code: codeOf(lang, code), used: new Set(code.flatMap((t) => (t.t === "id" ? [t.v] : []))), above };
+  return { names, others: [...others.filter((l) => !effects.includes(l)).sort(), ...effects].join("\n"), code: codeOf(lang, code), used: new Set(code.flatMap((t) => (t.t === "id" ? [t.v] : []))), above, spoken };
 }
 
 /**
@@ -245,11 +265,14 @@ function moved(lang, a, b, was, now) {
   let rest = a.others !== b.others;
   let same = !rest;
   const [old, cur] = [new Set(words(was)), new Set(words(now))];
-  const imports = (x, name) => x.names.get(name)?.join("\n");
+  // Where an import runs as it is met, the last of two that give the same name is the one that counts.
+  const imports = (x, name) => (x.spoken || !x.names.has(name) ? x.names.get(name) : [...x.names.get(name)].sort())?.join("\n");
   for (const name of new Set([...a.names.keys(), ...b.names.keys()])) {
     const [from, to] = [imports(a, name), imports(b, name)];
     if (from === to) continue;
     same = false;
+    // Where taking in a module runs it and hands its names on: another source, and one that comes or goes and is used nowhere here.
+    if (b.spoken && ((from !== undefined && to !== undefined) || !(from === undefined ? b : a).spoken.has(name))) rest = true;
     if (from === undefined ? !old.has(name) : to === undefined ? !cur.has(name) : false) continue;
     touched.add(name);
     // A trait is used by calling what it gives, and its own name need not stand there.
@@ -271,13 +294,17 @@ function led(path, was, now, own) {
   return { path, read: true, ...(said(was, was.refs) === said(now, now.refs) ? {} : { rest: true }), ...callsOf(now.refs ?? [], now, own), symbols };
 }
 
+/** On a file's change, and never sent: whether what it takes in is as it was. */
+export const SAME_IMPORTS = Symbol("same imports");
+/** The same: its text before. */
+export const WAS = Symbol("was");
+
 /** How one file changed. `was` and `now` are { item, text }, either missing when the file was not there. */
 export function fileChange(path, was, now, own = (to) => to) {
   const lang = langOf(path);
   // A file with more definitions than are read cannot be compared.
   const known = (x) => !x || (x.item?.symbols && x.item.symbols.length < MAX_SYMBOLS);
-  // Python hands a test what it needs by the names of its parameters, which no link says: a changed file counts for its package.
-  if (!lang || lang === "python" || !known(was) || !known(now) || (!was && !now)) return { path, read: false, symbols: [] };
+  if (!lang || !known(was) || !known(now) || (!was && !now)) return { path, read: false, symbols: [] };
   const old = new Map((was?.item.symbols ?? []).map((s) => [s.name, s]));
   const cur = new Map((now?.item.symbols ?? []).map((s) => [s.name, s]));
   const a = around(lang, was?.text ?? "", [...old.values()]);
@@ -294,6 +321,8 @@ export function fileChange(path, was, now, own = (to) => to) {
   const beside = (o, s) => {
     const [first, end] = [(l, d) => l[d.line - 1] ?? "", (l, d) => l[(d.end ?? d.line) - 1] ?? ""];
     const behind = (text) => text.slice(text.lastIndexOf("}") + 1);
+    const whole = LANGUAGES[lang]?.change.wholeLines;
+    if (whole && o.hash !== s.hash) return false;
     if (o.hash === s.hash) return code(first(before, o)) !== code(first(lines, s)) || code(end(before, o)) !== code(end(lines, s));
     return code(behind(end(before, o))) !== code(behind(end(lines, s))) && end(before, o).includes("}") && end(lines, s).includes("}");
   };
@@ -312,7 +341,7 @@ export function fileChange(path, was, now, own = (to) => to) {
   for (const o of old.values()) if (!cur.has(o.name)) symbols.push({ name: o.name, kind: o.kind, was: "gone" });
   // The code is another one and nothing above says where: the file as a whole changed.
   if (was && now && !rest && !symbols.length && code(was.text) !== code(now.text)) rest = true;
-  return { path, read: true, ...(rest ? { rest: true } : {}), ...(now ? callsOf(now.item.refs ?? [], now.item, own) : {}), symbols };
+  return { path, read: true, [SAME_IMPORTS]: same, [WAS]: was?.text ?? "", ...(rest ? { rest: true } : {}), ...(now ? callsOf(now.item.refs ?? [], now.item, own) : {}), symbols };
 }
 
 /** What a definition, or a file's own top level, calls: the known links, the names that could not be told, and whether that is all. */
