@@ -13,7 +13,7 @@ const input = (over = {}) => ({ hook_event_name: "PreToolUse", session_id: "gate
 const ask = (input_, reply, extra = {}) => {
   const calls = [];
   const send = async (path, body) => { calls.push({ path, body }); return reply; };
-  return answer(input_, { env: {}, place, send, latch: extra.latch ?? memoryLatch(), files: () => [], staged: () => [], cache: extra.cache ?? { seen: () => false, keep() {} } }).then((out) => ({ out, calls }));
+  return answer(input_, { env: extra.env ?? {}, place, send, latch: extra.latch ?? memoryLatch(), files: () => [], staged: () => [], cache: extra.cache ?? { seen: () => false, keep() {} } }).then((out) => ({ out, calls }));
 };
 
 test("a deny from the server reaches Claude Code as a deny with the server's reason", async () => {
@@ -199,6 +199,12 @@ test("a company that chose refuse has what acts refused when ODIN gives no decis
     const read = await ask(input({ tool_name: "WebSearch", tool_input: {} }), { status, body: {} }, { latch });
     assert.equal(decisionOf(read), null, `a read at status ${status}`);
   }
+  // ODIN-1117: a project ODIN does not find is not an outage: still refused, and the reason names the project, not the connection.
+  const missing = await ask(input(), { status: 404, body: {} }, { latch, env: { VILIHA_PROJECT: "gone" } });
+  assert.equal(decisionOf(missing), "deny");
+  const why = missing.out.hookSpecificOutput.permissionDecisionReason;
+  assert.match(why, /found no project "gone"/);
+  assert.doesNotMatch(why, /cannot be reached|connection/);
   const start = await ask({ hook_event_name: "SessionStart", session_id: "gate-test-no-such-session", cwd: "/work/app" }, { status: 0, body: {} }, { latch });
   assert.match(start.out.systemMessage, /change, run and send nothing/, "the person is told at the start");
   await ask(input(), chose("allow"), { latch });

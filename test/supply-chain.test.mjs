@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { argv, PROGRAMS, startable } from "../odin/scan/check.mjs";
 import { check, compute, write } from "../tools/checksums.mjs";
 
 const plugin = fileURLToPath(new URL("../odin", import.meta.url));
@@ -49,9 +50,25 @@ test("child processes: only git, node and the keychain reader, never through a s
       if (/function|run\s*=/.test(c.slice(Math.max(0, m.index - 20), m.index))) continue;
       // `odin env run -- <program>` starts the program the person named, by its own argument list (R-27); nothing else may
       if (file === "scan/env.mjs" && m[1] === "spawn" && m[2].trim() === "o.child[0]") continue;
+      // `/odin:check` starts the project's own build and test tools, each named in PROGRAMS (ODIN-1142)
+      if (["scan/check.mjs", "scan/doctor.mjs"].includes(file) && m[1] === "spawn" && m[2].trim() === "args[0]") continue;
+      // which compiler a test receipt is made with: its version is asked for, nothing else (ODIN-1141)
+      if (file === "scan/state.mjs" && /^"(rustc|python3)", \["-V"\]/.test(c.slice(m.index + m[1].length + 1))) continue;
       assert.ok(allowed.has(m[2].trim()), `${file} runs ${m[2]}`);
     }
   }
+});
+
+test("/odin:check and /odin:speed start nothing but known build and test tools", () => {
+  assert.deepEqual([...PROGRAMS], ["bun", "cargo", "go", "mypy", "node", "npm", "npx", "pnpm", "pytest", "ruff", "yarn"]);
+  for (const file of ["scan/check.mjs", "scan/doctor.mjs"]) {
+    const text = code(sources.find((s) => s.file === file).text);
+    assert.equal(text.match(/\bspawn\(/g).length, 1, `${file}: one place starts a program`);
+    assert.match(text, /const \{ dir, args: named \} = argv\(line\);\s*const args = startable\(named\);/, `${file}: and what it starts went through the list`);
+  }
+  // On Windows npm's own script is started with the node that runs this; nothing else is ever put in a tool's place.
+  for (const tool of PROGRAMS) for (const platform of ["win32", "linux", "darwin"]) assert.ok([tool, process.execPath].includes(startable([tool], { platform })[0]), `${tool} on ${platform}`);
+  for (const line of ["sh -c ls", "bash x", "curl x", "/usr/bin/env node"]) assert.throws(() => argv(line), /is not a build or test tool/);
 });
 
 test("no eval and no new Function", () => {

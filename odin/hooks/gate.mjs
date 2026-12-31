@@ -33,6 +33,7 @@ import { carriedOn } from "./carry.mjs";
 import { scopeOf, sessionHeader, write } from "./session.mjs";
 import { token } from "./stream.mjs";
 import { algorithmSigns } from "./algorithms.mjs";
+import { newFunctions } from "./adds.mjs";
 import { conversationHeader } from "./conversation.mjs";
 import { forget, startText } from "./memory.mjs";
 import { modelNow } from "./transcript.mjs";
@@ -71,7 +72,9 @@ export function changed(input, read, exists = existsSync) {
   const signs = algorithmSigns(input.tool_name, input.tool_input ?? {});
   // ODIN-776: a test skipped, run alone or removed, or an expected value changed: its name only.
   const weak = testSigns(input.tool_name, input.tool_input ?? {}, read);
-  return { ...(kinds ? { test_change: kinds } : {}), ...(weak ? { test_signs: weak } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}),...(fresh ? { new_folder: true } : {}) };
+  // ODIN-1143: the names of the functions it adds, so ODIN can name existing ones that may already do it.
+  const adds = newFunctions(input.tool_name, input.tool_input ?? {}, read);
+  return { ...(kinds ? { test_change: kinds } : {}), ...(weak ? { test_signs: weak } : {}), ...(roles ? { hand_rolled: roles } : {}), ...(signs ? { algorithm_signs: signs } : {}), ...(adds ? { new_functions: adds } : {}), ...(fresh ? { new_folder: true } : {}) };
 }
 
 const git = (cwd, args) => {
@@ -269,10 +272,12 @@ export function stillStopped(latch) {
 }
 
 /** What the hook says when ODIN gives no decision and the company chose to refuse what acts then (ODIN-1016): why, and what to do. */
-export function notChecked(status) {
+export function notChecked(status, project = null) {
   const [why, fix] =
     status === 0
       ? ["ODIN cannot be reached", "Check the connection, then try again."]
+      : status === 404
+        ? [`ODIN was reached and found no project${project ? ` "${project}"` : " for this folder"} that the person is assigned to`, "Name one of the person's projects (odin_projects), or have an administrator assign them."]
       : status === 401
         ? ["this machine's ODIN sign-in has expired or was revoked", "The person signs in again with /odin:login."]
         : status === 429
@@ -307,7 +312,7 @@ export async function check(action, { env = process.env, place = where, send = p
       if (r.status === 401 || r.status === 403) forget(action.transcript);
       const stopped = binding(latch.read());
       if (stopped) return tell(`ODIN could not be reached, and your company's agents were stopped when it last answered: ${stopped.say || "an administrator stopped them"} Their actions stay refused until ODIN says they run again.`);
-      if (refuses(latch.read())) return tell(notChecked(r.status));
+      if (refuses(latch.read())) return tell(notChecked(r.status, own.project ?? project));
       return r.status === 0 ? tell("ODIN could not be reached: this session starts without the project's context, and the gate cannot check its actions.") : null;
     }
     // Setup not finished (ODIN-136): the person sees it too, at every session's start until it is done or snoozed.
@@ -345,7 +350,7 @@ export async function check(action, { env = process.env, place = where, send = p
   if (r.status !== 200) {
     const stopped = binding(latch.read());
     if (stopped && acts(action.tool_name)) return deny(stillStopped(stopped));
-    if (refuses(latch.read()) && acts(action.tool_name)) return deny(notChecked(r.status));
+    if (refuses(latch.read()) && acts(action.tool_name)) return deny(notChecked(r.status, own.project ?? project));
     return r.status === 0 ? tell(`ODIN could not be reached: ${action.raw_name} ran without the gate's check.`) : null;
   }
   // One entry per company, from the company the server names: another company's "running" never lifts this one's stop.

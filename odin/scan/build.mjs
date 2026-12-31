@@ -3,6 +3,7 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
+import { NAMES_MODULES } from "./modules.mjs";
 import { pipelineOf } from "./pipeline.mjs";
 import { resolveRepo } from "./resolve.mjs";
 import { langOf, read as readSymbols } from "./symbols.mjs";
@@ -18,7 +19,8 @@ export const MAX_BYTES = 900 * 1024;
  */
 /** Scan one repository: { parts, items }. `name` is the repo's id segment. */
 export function scanRepo(repo, name = basename(repo), { list = listFiles, read = readFact, stats } = {}) {
-  const paths = list(repo).filter((p) => classify(p));
+  const listed = list(repo);
+  const paths = listed.filter((p) => classify(p));
   const fileSet = new Set(paths);
   const facts = new Map();
   for (const p of paths) {
@@ -56,7 +58,7 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
       if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains", sure: "certain" });
     }
   }
-  addSymbols(repo, facts, items, idOf, read, stats);
+  addSymbols(listed, facts, items, idOf, stats);
   for (const [p, f] of facts) {
     if (classify(p) !== "code" || isTestPath(p)) continue;
     const item = items.get(idOf(p));
@@ -74,17 +76,18 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
 
 /** How many definitions and how many links of one definition a file sends: a generated file is cut, and says so. */
 export const MAX_SYMBOLS = 1500;
-export const MAX_LINKS = 80;
+export const MAX_LINKS = 1000;
 
 /** A file's structure is cut to this many bytes, so one item still fits the gateway's request. */
 const MAX_ITEM = 600 * 1024;
 
 /**
  * The structure inside each file of a language the reader knows (ODIN-1039): `symbols` on its item, each with its links to other
- * definitions; `refs` for what the file's own top level calls; `unknown` calls counted. A file in another language keeps no `symbols`,
+ * definitions; `refs` for what the file's own top level calls; `unknown` calls counted, and `maybe` the names they call; `sig` a hash of
+ * what its callers can notice; `cut` where not everything was sent; `mark` which version of all this it is. A file in another language keeps no `symbols`,
  * and the server says so. No text of the code goes with them: names, lines, a hash and the definition's own doc comment.
  */
-function addSymbols(repo, facts, items, idOf, read, stats) {
+function addSymbols(listed, facts, items, idOf, stats) {
   const files = new Map();
   for (const [p, f] of facts) {
     if (!langOf(p) || classify(p) !== "code") continue;
@@ -95,10 +98,23 @@ function addSymbols(repo, facts, items, idOf, read, stats) {
     }
   }
   const manifests = {};
-  for (const p of facts.keys()) if (p.endsWith("Cargo.toml")) manifests[p] = facts.get(p).text;
-  const { files: resolved, counts } = resolveRepo(files, { manifests });
+  for (const p of facts.keys()) if (p.endsWith("Cargo.toml") || NAMES_MODULES.test(p)) manifests[p] = facts.get(p).text;
+  const { files: resolved, counts } = resolveRepo(files, { manifests, all: new Set(listed) });
   if (stats) Object.assign(stats, { links: counts });
   const link = (l) => ({ to: idOf(l.path), name: l.name, kind: l.kind, sure: l.sure, line: l.line });
+  /**
+   * What is sent of the calls of one definition or file: at most `most` links. The others go by their names alone, which reaches more and
+   * misses nothing; `cut` only where a link has no name or there are too many of those, too: what it reaches is then not known in full.
+   */
+  const sent = (links, of, most) => {
+    const [first, more] = links.length > most ? [[...links.filter((l) => !l.name), ...links.filter((l) => l.name)].slice(0, most), true] : [links, false];
+    const left = more ? links.filter((l) => !first.includes(l)) : [];
+    const said = [...new Set([...of.maybe, ...left.map((l) => l.name)])];
+    // A name longer than the map keeps: a folder deep down, mostly.
+    const maybe = said.filter((n) => n.length <= 300);
+    const cut = of.cut || maybe.length > MAX_LINKS || maybe.length < said.length || left.some((l) => !l.name);
+    return { links: first.map(link), ...(maybe.length ? { maybe: maybe.slice(0, MAX_LINKS) } : {}), ...(cut ? { cut: true } : {}) };
+  };
   for (const [p, r] of resolved) {
     const item = items.get(idOf(p));
     const symbols = (most) => r.symbols.slice(0, MAX_SYMBOLS).map((s) => ({
@@ -107,17 +123,27 @@ function addSymbols(repo, facts, items, idOf, read, stats) {
       line: s.line,
       end: s.end,
       hash: s.hash,
+      ...(s.sig ? { sig: s.sig } : {}),
       ...(s.doc ? { doc: s.doc } : {}),
       ...(s.exported ? { exported: true } : {}),
       ...(s.unknown ? { unknown: s.unknown } : {}),
-      links: s.links.slice(0, most).map(link),
+      ...sent(s.links, s, most),
     }));
     let most = MAX_LINKS;
     item.symbols = symbols(most);
     while (most > 1 && Buffer.byteLength(JSON.stringify(item.symbols)) > MAX_ITEM) item.symbols = symbols((most = Math.floor(most / 2)));
-    item.refs = r.refs.slice(0, MAX_LINKS).map(link);
-    item.unknown = r.unknown;
+    const { links, ...top } = sent(r.refs, r, MAX_LINKS);
+    Object.assign(item, { refs: links, unknown: r.unknown, ...top });
+    if (r.symbols.length > MAX_SYMBOLS) item.cut = true;
+    item.mark = markOf(item);
   }
+}
+
+/** What a file defines and calls, in one short mark (ODIN-1139): lines, comments and what stands inside a definition do not change it. */
+function markOf(item) {
+  const calls = (links) => links.map((l) => [l.to, l.name, l.kind]);
+  const defs = item.symbols.map((s) => [s.name, s.kind, calls(s.links), s.maybe ?? [], Boolean(s.cut), Boolean(s.unknown)]);
+  return sha256(JSON.stringify([defs, calls(item.refs), item.maybe ?? [], Boolean(item.cut), Boolean(item.unknown)])).slice(0, 16);
 }
 
 /** Scan every repository under root: { parts, items, repos }. A repository's name is its folder name (suffixed if two share one). */

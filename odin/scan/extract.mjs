@@ -13,8 +13,10 @@ export function jsImports(text) {
 
 function jsCandidates(base) {
   const c = [base, ...JS_EXT.map((e) => base + e), ...JS_EXT.map((e) => `${base}/index${e}`)];
-  const m = base.match(/^(.*)\.(js|mjs|jsx)$/);
-  if (m) c.push(`${m[1]}.ts`, `${m[1]}.tsx`);
+  // TypeScript names a module as it is called once built.
+  const m = base.match(/^(.*)\.([cm]?)jsx?$/);
+  if (m) c.push(`${m[1]}.${m[2]}ts`, `${m[1]}.ts`, `${m[1]}.tsx`);
+  c.push(`${base}.mts`, `${base}.cts`);
   return c;
 }
 
@@ -101,7 +103,7 @@ export function resolveRust(imp, from, files) {
 /** Resolved import targets of one code file (repository-relative paths). */
 export function importsOf(path, text, files, goMod = null) {
   const out = new Set();
-  if (/\.(m?[jt]sx?|cjs)$/.test(path)) for (const s of jsImports(text)) { const r = resolveJs(s, path, files); if (r) out.add(r); }
+  if (/\.([cm]?[jt]s|[jt]sx)$/.test(path)) for (const s of jsImports(text)) { const r = resolveJs(s, path, files); if (r) out.add(r); }
   else if (path.endsWith(".py")) for (const i of pyImports(text)) for (const r of resolvePy(i, path, files)) out.add(r);
   else if (path.endsWith(".go")) for (const s of goImports(text)) { const r = resolveGo(s, goMod, files); if (r) out.add(r); }
   else if (path.endsWith(".rs")) for (const i of rustImports(text)) { const r = resolveRust(i, path, files); if (r) out.add(r); }
