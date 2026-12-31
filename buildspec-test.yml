@@ -1,0 +1,22 @@
+# The plugin's whole test suite on the shared test platform (ODIN-1155; infra eop/infra environments/e2e, repository
+# odin-plugins). CodeBuild runs this on a fresh machine for every push to a merge request into develop or main, reports
+# the result on the merge request, then destroys the machine. It replaces .gitlab-ci.yml (no GitLab runner exists).
+# The run holds no credential: merge request code runs here. No database, no docker, no secret.
+# A failing command stops the run and fails the merge request's check.
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      nodejs: 22
+  pre_build:
+    commands:
+      - node --version && git --version && python3 --version
+      # Tests make throwaway repositories and commit in them.
+      - git config --global user.email "ci@odin-plugins.invalid" && git config --global user.name "odin-plugins CI"
+  build:
+    commands:
+      # Every manifest on one version that matches the changelog's dated top entry; every named file exists.
+      - node tools/validate-plugin.mjs
+      # Node 22 reads each argument as a file or a glob, not a directory: "test/" alone fails as a missing module.
+      - node --test "test/**/*.test.mjs" "odin/**/*.test.mjs" "tools/**/*.test.mjs"
