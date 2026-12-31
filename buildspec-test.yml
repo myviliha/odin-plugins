@@ -18,4 +18,5 @@ phases:
     commands:
       # Every manifest on one version that matches the changelog's dated top entry; every named file exists.
       - node tools/validate-plugin.mjs
-      - node --test test/ odin/ tools/
+      # Node 22 reads each argument as a file or a glob, not a directory: "test/" alone fails as a missing module.
+      - node --test "test/**/*.test.mjs" "odin/**/*.test.mjs" "tools/**/*.test.mjs"
