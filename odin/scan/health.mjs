@@ -12,6 +12,7 @@ const KEYS = [
   ["Slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/],
   ["Anthropic key", /\bsk-ant-[A-Za-z0-9_-]{20,}\b/],
   ["OpenAI key", /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/],
+  ["Stripe key", /\b(?:[rs]k_live_|whsec_)[A-Za-z0-9]{16,}/],
   ["private key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----/],
 ];
 const NAMED = /\b\w*(?:secret|passw(?:or)?d|token|api[_-]?key|private[_-]?key|access[_-]?key)\w*["']?\s*[:=]\s*["']([A-Za-z0-9+/=_-]{20,})["']/i;

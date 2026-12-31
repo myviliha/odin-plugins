@@ -1,5 +1,21 @@
 # ODIN plugin changelog
 
+## 0.7.47 (2026-12-31)
+
+- `/odin:tests` names the tests your change can reach, and why (ODIN-1137, ODIN-1138, ODIN-1139). It learns from each run what it had not
+  named, and then names it for changes like it (ODIN-1140). It only advises: before a release every test runs.
+- A test that passed on the same code needs no new run for a while (ODIN-1141). A pass on your computer counts for you only. A test that
+  uses the network, the clock, chance or a database always runs, unless the repository's `odin-tests.json` says that it is safe.
+- `/odin:check` checks the repository or runs its tests with one command and a short result (ODIN-1142). The full output stays on your
+  computer.
+- When your agent adds a function, ODIN names at most three that may already do it (ODIN-1143). It holds nothing. Only the new names are
+  sent.
+- `/odin:speed` finds slow build and test settings and measures a faster one on your computer (ODIN-1144). It changes no file.
+- When your company refuses what ODIN has not checked and an action names a project ODIN does not find, the reason now says so
+  (ODIN-1117). It said to check the connection.
+- `/odin:login` gives the install command that signs in again (ODIN-1116). Without `--sign-in` the installer keeps the sign-in you have.
+- For the first five ODIN hears names and hashes: definitions, tests, files and folders. Never source text, test output or a value.
+
 ## 0.7.46 (2026-12-29)
 
 - When an administrator stops all agents, an answer ODIN gave before is used again for 3 seconds at most, counted from when it was
