@@ -9,9 +9,9 @@ import { resolveJs } from "./extract.mjs";
 import { tokens } from "./lex.mjs";
 
 /** The manifests that say what a module's name means. */
-export const NAMES_MODULES = /(^|\/)(package\.json|[jt]sconfig[\w.-]*\.json|jest[\w.-]*\.json|\.mocharc\.jsonc?)$/;
+export const NAMES_MODULES = /(^|\/)(package\.json|[jt]sconfig[\w.-]*\.json|jest[\w.-]*\.json|\.mocharc\.jsonc?|bunfig\.toml)$/;
 /** Those of them in which a test tool names files of its own. */
-export const SETS_TESTS = /(^|\/)(package\.json|jest[\w.-]*\.json|\.mocharc\.jsonc?)$/;
+export const SETS_TESTS = /(^|\/)(package\.json|jest[\w.-]*\.json|\.mocharc\.jsonc?|bunfig\.toml)$/;
 
 const folder = (p) => (posix.dirname(p) === "." ? "" : posix.dirname(p));
 const under = (dir, p) => posix.normalize(dir ? `${dir}/${p}` : p);

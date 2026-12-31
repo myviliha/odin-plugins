@@ -9,6 +9,7 @@ import { basename, dirname, join } from "node:path";
 import { unseen, untracked } from "./change.mjs";
 import { behindLink, plainText, sha256 } from "./files.mjs";
 import { tokens } from "./lex.mjs";
+import { LANGUAGES } from "./languages.mjs";
 import { finder, NAMES_MODULES } from "./modules.mjs";
 import { langOf } from "./symbols.mjs";
 
@@ -37,8 +38,6 @@ const OUTSIDE = {
     "the environment": /\bpath\.resolve\(|(?<![\w.])process\b(?![(:\w])|\b(globalThis|global)\.process\b|\.\.\.process\b|\bimport\.meta\.env\b|(?<![\w.])(Deno|Bun)\b/,
   },
 };
-/** Python hands a test what it needs by the names of its parameters, which no link says, so none of its tests gets a receipt. */
-const PYTHON = "Python, which ODIN does not follow far enough";
 
 /**
  * Packages known to use nothing outside the code by themselves, or only through names OUTSIDE finds. Any other package counts as outside:
@@ -112,19 +111,19 @@ function bare(text, lang) {
   return { lines, strings };
 }
 
-/** The definitions of a file that use something outside the code: { name ("" for its own top level): what }. */
-export function outsideOf(path, text, symbols, { own = new Set(), crates = new Set(), where = () => null } = {}) {
+/** Every use of something outside the code in a file: { name of a definition ("" for the file's own top level): a Set of what it uses }. */
+function usesOf(path, text, symbols, { own = new Set(), crates = new Set(), where = () => null } = {}) {
   const lang = langOf(path);
   if (!lang) return {};
-  if (lang === "python") return { "": PYTHON };
+  if (LANGUAGES[lang]) return { "": new Set([LANGUAGES[lang].unfollowed]) };
   const { lines, strings } = bare(text, lang);
-  const found = {};
+  const found = Object.create(null); // a definition can be called `toString`
   const at = (line) => {
     let best;
     for (const s of symbols) if (s.line <= line && line <= (s.end ?? s.line) && (!best || (s.end ?? s.line) - s.line <= (best.end ?? best.line) - best.line)) best = s;
     return best?.name ?? "";
   };
-  const put = (line, what) => (found[at(line)] ??= what);
+  const put = (line, what) => (found[at(line)] ??= new Set()).add(what);
   // What begins on a line may end two lines further down: `process\n  ?.env`.
   const signs = Object.entries(OUTSIDE[lang]);
   const whole = Object.keys(lines).map(Number);
@@ -166,6 +165,14 @@ export function outsideOf(path, text, symbols, { own = new Set(), crates = new S
   }
   return found;
 }
+
+/** What each definition is said to use: the first thing found. */
+const firstOf = (uses) => Object.fromEntries(Object.entries(uses).map(([name, what]) => [name, [...what][0]]));
+/** The definitions whose every use of something outside the code is files: a receipt of what was read can stand for them (ODIN-1150). */
+const onlyFiles = (uses) => Object.keys(uses).filter((name) => uses[name].size === 1 && uses[name].has("files"));
+
+/** The definitions of a file that use something outside the code: { name ("" for its own top level): what }. */
+export const outsideOf = (path, text, symbols, known) => firstOf(usesOf(path, text, symbols, known));
 
 const git = (repo, args, input) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", input, maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"], timeout: 60000 });
 const split = (raw) => raw.split("\0").filter(Boolean);
@@ -233,17 +240,28 @@ const TAKES = { "package.json": /"(d|devD|peerD|optionalD)ependencies"\s*:\s*\{\
 const INSTALLED = ["node_modules/.package-lock.json", "node_modules/.pnpm/lock.yaml", "node_modules/.yarn-state.yml", "node_modules/.yarn-integrity", ".pnp.cjs"];
 const above = (dir) => (dir ? [dir, ...above(dirname(dir) === "." ? "" : dirname(dir))] : [""]);
 
-/** What a project says is safe to keep a receipt of, whatever it uses: `odin-tests.json`, `{ "safe": ["folder", ...] }`. */
-function safeOf(repo) {
+/**
+ * What a project says of its tests in `odin-tests.json`: `safe`, the folders it is safe to keep a receipt of, whatever they use; `sample`,
+ * how many of the tests left out a pipeline runs all the same (0: none); `reads`, whether receipts of what tests read are kept, and
+ * `reads_days`, for how long.
+ */
+export function testSettings(repo) {
+  let said = {};
   try {
-    const { safe } = JSON.parse(plainText(repo, "odin-tests.json"));
-    return Array.isArray(safe) ? safe.filter((s) => typeof s === "string" && s).slice(0, 100) : [];
+    said = JSON.parse(plainText(repo, "odin-tests.json")) ?? {};
   } catch {
-    return [];
+    // It has none, or none that can be read: the defaults.
   }
+  const number = (v, usual, least, most) => (Number.isInteger(v) ? Math.min(Math.max(v, least), most) : usual);
+  return {
+    safe: Array.isArray(said.safe) ? said.safe.filter((s) => typeof s === "string" && s).slice(0, 100) : [],
+    sample: number(said.sample, 10, 0, 50),
+    reads: said.reads === true,
+    reads_days: number(said.reads_days, 7, 1, 30),
+  };
 }
 
-/** The state of a repository: { mark, tools, files, other, outside, safe }. `scan` is the scan of the same moment; null when it cannot be told. */
+/** The state of a repository: { mark, tools, files, other, outside, only_files, safe }. `scan` is the scan of the same moment; null when it cannot be told. */
 export function stateOf(repo, scan, { tools = TOOLS, env = process.env } = {}) {
   let all;
   try {
@@ -272,6 +290,7 @@ export function stateOf(repo, scan, { tools = TOOLS, env = process.env } = {}) {
   const known = { ...packagesOf(all.keys(), said), where: finder({ manifests, set: new Set(scan.items.filter((i) => i.symbols).map((i) => i.path)), all: new Set(all.keys()) }) };
   const files = {};
   const outside = {};
+  const only_files = {};
   const langs = new Set();
   for (const i of scan.items) {
     const id = all.get(i.path);
@@ -284,8 +303,10 @@ export function stateOf(repo, scan, { tools = TOOLS, env = process.env } = {}) {
     } catch {
       return null;
     }
-    const found = outsideOf(i.path, text, i.symbols, known);
-    if (Object.keys(found).length) outside[i.path] = found;
+    const uses = usesOf(i.path, text, i.symbols, known);
+    if (Object.keys(uses).length) outside[i.path] = firstOf(uses);
+    const only = onlyFiles(uses);
+    if (only.length) only_files[i.path] = only;
   }
   const folders = new Map();
   const put = (path, id) => {
@@ -305,6 +326,6 @@ export function stateOf(repo, scan, { tools = TOOLS, env = process.env } = {}) {
   const versions = [...langs].filter(Boolean).sort().map((l) => (tools[l] ? tools[l](repo) : l));
   if (versions.includes("")) return null;
   const other = Object.fromEntries([...folders].sort().map(([dir, list]) => [dir, short(list.sort().join("\n"))]));
-  const state = { tools: short([process.platform, process.arch, Intl.DateTimeFormat().resolvedOptions().timeZone, env.TZ ?? "", env.LC_ALL || env.LANG || "", ...versions].join("\n")), files, other, outside, safe: safeOf(repo) };
+  const state = { tools: short([process.platform, process.arch, Intl.DateTimeFormat().resolvedOptions().timeZone, env.TZ ?? "", env.LC_ALL || env.LANG || "", ...versions].join("\n")), files, other, outside, only_files, safe: testSettings(repo).safe };
   return { mark: short(JSON.stringify([state.tools, Object.entries(files).sort(), Object.entries(other)])), ...state };
 }

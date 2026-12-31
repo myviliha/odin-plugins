@@ -317,6 +317,18 @@ test("what a definition uses outside the code is found by its name, not in a com
   assert.match(seen("a.py", "def a():\n    return 1\n")[""], /^Python/, "no test of Python's gets a receipt");
 });
 
+test("a definition is named under only_files when every use it has of something outside the code is files (ODIN-1150)", (t) => {
+  const root = work(t, {
+    "src/lib.rs": 'pub fn both() {\n    std::fs::read("a").ok();\n    let _ = std::time::Instant::now();\n}\npub fn twice() {\n    std::fs::read("a").ok();\n    std::fs::read("b").ok();\n}\npub fn clock() {\n    let _ = std::time::Instant::now();\n}\npub fn none() -> u8 {\n    1\n}\n',
+    "a.js": 'import fs from "node:fs";\nexport const a = () => fs.readFileSync("x");\n',
+    "b.js": 'import fs from "node:fs";\nimport os from "node:os";\nexport const b = () => fs.readFileSync(os.tmpdir());\n',
+    "c.py": 'def c():\n    return open("x").read()\n',
+  }, {});
+  const { outside, only_files } = stateOf(root, scanRepo(root, "app"), { tools: { js: () => "v1", rust: () => "1", python: () => "3" } });
+  assert.deepEqual(outside["src/lib.rs"], { both: "files", twice: "files", clock: "the clock" });
+  assert.deepEqual(only_files, { "src/lib.rs": ["twice"], "a.js": [""] }, "files, then the clock: not named; no file of Python's is, for what it uses is not read");
+});
+
 test("the state of the code changes with any file, saved or not, and comes back with it", (t) => {
   const root = work(t, { ...REPO, "data/rates.csv": "1\n", "odin-tests.json": '{"safe":["unit"]}' }, {});
   const now = () => stateOf(root, scanRepo(root, "app"), { tools: { js: () => "v1" } });
@@ -355,6 +367,7 @@ test("a link counts by where it leads, and what stands there is not read", { ski
 
 test("the clock, chance and the environment are found by another name, too", () => {
   const seen = (path, text) => outsideOf(path, text, read(path, text).symbols);
+  assert.deepEqual(seen("a.js", "export function toString(x) {\n  return x + process.env.TZ;\n}\n"), { toString: "the environment" }, "a name every object has");
   const js = (head, body) => Object.values(seen("a.js", `${head}\nexport function a(k) {\n  return ${body};\n}\n`));
   for (const [head, body, what] of [
     ["const m = Math;", "m.random()", "chance"],
@@ -525,9 +538,11 @@ test("code outside the definitions is compared by its words, so one that begins 
   assert.equal(f(was.replace("boot(", "// starts it\nboot(\n").replace("return 1", "return 2")).rest, undefined);
 });
 
-test("a changed file of Python's counts for its package", (t) => {
-  const f = changes(t, { "shop.py": "def price():\n    return 1\n" }, { "shop.py": "def price():\n    return 2\n" });
-  assert.deepEqual([f["shop.py"].read, f["shop.py"].symbols], [false, []]);
+// It was `read: false` while nobody followed what pytest hands a test by a parameter's name. That is followed now (ODIN-1151).
+test("a changed file of Python's names the definition that changed", (t) => {
+  const f = changes(t, { "shop.py": "def price():\n    return 1\n\n\ndef fee():\n    return 1\n" }, { "shop.py": "def price():\n    return 2\n\n\ndef fee():\n    return 1\n" });
+  assert.notEqual(f["shop.py"].read, false);
+  assert.deepEqual(f["shop.py"].symbols.map((s) => s.name), ["price"]);
 });
 
 test("whatever comes of an object's member, the object is used; making one runs its constructor; a module taken in while running is used whole", (t) => {

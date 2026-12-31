@@ -2,18 +2,26 @@
  * One file's structure (ODIN-1039, requirements/company-map/code-map.md): its classes, functions, methods, types, shared constants and
  * test cases, with their lines, doc comments and a hash of each definition, and every call and use with the name it was made by. Who a
  * name stands for is told in resolve.mjs. A function's body, a constant's value and a default value are read and never kept.
- * TypeScript, JavaScript, Rust and Python (ODIN-1045). Standard library only; nothing is run.
+ * TypeScript, JavaScript and Rust (ODIN-1045); the others stand in a module each (languages.mjs). Standard library only; nothing is run.
  */
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { isTestPath } from "./files.mjs";
 import { brackets, saidBy, tokens } from "./lex.mjs";
 import { holdsSecret } from "./health.mjs";
+import { LANGUAGES, languageOf } from "./languages.mjs";
+import { GIT_ENV, GIT_SAYS, gitRuns, harmless, LONGEST_LINE, shellWords, startedBy, startsOf, startsPrograms } from "./starts.mjs";
 
-export const langOf = (path) => (/\.(m?[jt]sx?|cjs|cts|mts)$/.test(path) && !/\.d\.[cm]?ts$/.test(path) ? "js" : path.endsWith(".rs") ? "rust" : path.endsWith(".py") ? "python" : null);
+export const langOf = (path) => (/\.(m?[jt]sx?|cjs|cts|mts)$/.test(path) && !/\.d\.[cm]?ts$/.test(path) ? "js" : path.endsWith(".rs") ? "rust" : (languageOf(path) ?? null));
 
 /** The settings of a JavaScript test tool that name files it runs before the tests, or around them. */
 export const TEST_SETTING = /^(setupFiles(After\w+)?|globalSetup|globalTeardown|testEnvironment|environment|snapshotSerializers|resolver|runner|testRunner|require|import)$/;
+
+/** Of those, the ones that name nothing but such files: one that cannot be told means any file. */
+const SETUP_KEY = /^(setupFiles(After\w+)?|globalSetup|globalTeardown)$/;
+
+/** Functions that give the path they are given, or a list as it is. */
+const GIVES_PATH = /^(join|resolve|normalize|URL|fileURLToPath|filter|flat|concat)$/;
 
 const words = (s) => new Set(s.split(" "));
 const JS_KEY = words("if for while switch catch return typeof function await yield delete void throw new in of do else case instanceof super import export default class extends const let var this as satisfies keyof readonly infer is asserts");
@@ -22,7 +30,6 @@ const JS_BLOCK = words("if for while switch catch await with");
 /** Of those, the ones a function can be called by. */
 const JS_SOFT = words("of as satisfies keyof infer is asserts readonly");
 const RS_KEY = words("if for while match return fn let mut pub use mod impl trait struct enum type const static loop else in as ref move where unsafe async await dyn break continue crate super self Self");
-const PY_KEY = words("if for while return def class lambda with except raise yield await not and or in is elif else from import as assert del global nonlocal pass try finally break continue async print");
 
 const DOC_CHARS = 300;
 /** Of `a.b.c.d()` this many names are read back: what stands further away says nothing more, and each call would read it all again. */
@@ -87,7 +94,7 @@ function inside(t, to, lang, typed, s) {
     for (let i = s.from; i <= end; i = to.has(i) ? to.get(i) + 1 : i + 1) if (is(i, x)) return i;
     return -1;
   };
-  if (lang === "python") {
+  if (LANGUAGES[lang]) {
     const colon = first(":");
     return colon < 0 ? null : [colon + 1, s.to];
   }
@@ -124,7 +131,7 @@ function outside(t, insides, s) {
   return h.digest("hex").slice(0, 16);
 }
 
-/** What the three readers share: the tokens, their brackets, and the lists they fill. */
+/** What the readers of all languages share: the tokens, their brackets, and the lists they fill. */
 function reading(text, lang) {
   const { tokens: t, comments } = tokens(text, lang);
   const to = brackets(t);
@@ -201,7 +208,7 @@ function readJs(text, path) {
     const p = t[i - 1];
     const n = t[i];
     // A key word that is a name here: `lib.default`, `as const`, `= of`.
-    const named = p.t === "id" && (!JS_KEY.has(p.v) || is(i - 2, ".") || (p.v === "const" && is(i - 2, "as")) || (is(i - 2, "=") && /^(is|of|as|satisfies|asserts)$/.test(p.v)));
+    const named = p.t === "id" && (!JS_KEY.has(p.v) || is(i - 2, ".") || (p.v === "const" && is(i - 2, "as")) || (/^(=|=>|[?:+*/%&|!(,[-])$/.test(v(i - 2)) && /^(is|of|as|satisfies)$/.test(p.v)) || (/^(=|=>)$/.test(v(i - 2)) && p.v === "asserts") || (is(i - 2, "return") && /^(is|of|as|satisfies)$/.test(p.v)));
     // `map.get("a")!` with nothing after it on its line.
     const sure = p.v === "!" && i > 1 && t[i - 2].line === p.line && (t[i - 2].t === "id" || is(i - 2, ")") || is(i - 2, "]"));
     // `n++`, whether it is read as one mark or as two.
@@ -621,6 +628,10 @@ function readJs(text, path) {
 }
 
 /** The modules a test takes its words from, and the words; the second list only where a file is one of tests. */
+/** Of what Rust starts: a script by its file, alone or in a line of words, and the programs that run what other files say. */
+const SCRIPT_FILE = /(^|[\s/"'=])[\w.-]+\.(sh|bash|zsh|ps1|bat|cmd|py|rb|pl|[cm]?js|[cm]?ts)(?=$|[\s"';|&)])/;
+/** Crates whose own functions start a program that is named first. */
+const RUN_CRATES = /^(duct|xshell|run_script|subprocess)$/;
 const TEST_TOOL = /^(node:test|vitest|bun:test|mocha|ava|tap|uvu|@jest\/globals|@playwright\/test|@std\/testing\/bdd)$/;
 /** Tools whose tests are written another way: `tape("adds", …)`, `t.test(…)`, `new RuleTester().run(…)`. */
 const OTHER_TOOL = /^(tape|tap|ava|uvu|zora|qunit|eslint|@typescript-eslint\/rule-tester|(node:)?assert(\/strict)?)$/;
@@ -634,7 +645,9 @@ const ANY_TEST = "(whole file)";
 
 /** `it("…")`, `test("…")` and `describe("…")`, wherever they stand. */
 function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
-  const tests = isTestPath(path) || r.imports.some((m) => TEST_TOOL.test(m.spec));
+  /** `Deno.test(…)`: the one tool whose word hangs on a name. */
+  const deno = (i) => is(i, "test") && is(i - 1, ".") && is(i - 2, "Deno");
+  const tests = isTestPath(path) || r.imports.some((m) => TEST_TOOL.test(m.spec)) || t.some((_, i) => deno(i));
   /** What a file calls them itself: `import { test as check }`, `const it = base.extend(…)`, `const d = on ? describe : describe.skip`. */
   const called = new Map();
   const kindOf = (name) => {
@@ -654,6 +667,11 @@ function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
       }
     }
   }
+  /** Where the value of a key stands in the object that opens at `open`; -1 for none. */
+  const inObject = (open, key) => {
+    for (let j = open + 1; j < (to.get(open) ?? open); j = skip(j)) if (is(j, key) && is(j + 1, ":")) return j + 2;
+    return -1;
+  };
   const suites = [];
   const within = []; // every suite, with where it stands
   // A test written in a function is one of whoever calls that function, often from another file: here it is what the function does.
@@ -670,7 +688,7 @@ function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
   for (let i = 0; i < t.length; i++) {
     const word = id(i);
     const kind = word && kindOf(word);
-    if (!kind || (is(i - 1, ".") && !is(i - 2, ".")) || is(i - 1, "function")) continue;
+    if (!kind || (is(i - 1, ".") && !is(i - 2, ".") && !deno(i)) || is(i - 1, "function")) continue;
     let k = i + 1;
     const how = [];
     // Past `.only`, `.each([…])`, `.skipIf(…)` and a table written in a template, to the bracket with the title.
@@ -691,12 +709,15 @@ function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
     if (is(end + 1, "{")) continue;
     let stop = k + 1;
     while (stop < end && !is(stop, ",")) stop = skip(stop);
-    const said = t[k + 1]?.t === "str";
-    const made = is(k + 1, "async") || is(k + 1, "function") || is(k + 1, "(") || is(k + 2, "=>");
-    if (!(said && stop === k + 2) && !(is(stop, ",") && (said || tests)) && !(tests && made)) continue;
+    // `Deno.test({ name: "adds", fn() { … } })` has its title inside.
+    const named = deno(i) && is(k + 1, "{");
+    const titleAt = named ? inObject(k + 1, "name") : k + 1;
+    const said = t[titleAt]?.t === "str";
+    const made = named || is(k + 1, "async") || is(k + 1, "function") || is(k + 1, "(") || is(k + 2, "=>");
+    if (!named && !(said && stop === k + 2) && !(is(stop, ",") && (said || tests)) && !(tests && made)) continue;
     // A title put together while running keeps the parts that are written: `f is ${n}`.
     let whole = "";
-    for (let j = k + 1; j < stop; j = skip(j)) {
+    for (let j = said ? titleAt : k + 1; j < (named ? titleAt + 1 : stop); j = skip(j)) {
       if (t[j].t === "str") whole += t[j].v;
       else if (is(j, "{") && id(j + 1) && is(j + 2, "}")) whole += `\${${id(j + 1)}}`;
       else if (!is(j, "+") && !whole.endsWith(UNSAID)) whole += UNSAID;
@@ -725,7 +746,7 @@ function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
   }
   // Its tests are made in a way that is not read. It stands at the file's end and depends, as every definition, on the file's top level.
   // So is a program among the tests that gives nothing to others, and one that takes in a tool whose tests have words of their own.
-  const gives = r.exports.length || r.symbols.some((s) => s.exported || s.default) || t.some((x, i) => (is(i, "module") && is(i + 1, ".") && is(i + 2, "exports")) || (is(i, "exports") && is(i + 1, ".")));
+  const gives = r.exports.length || r.symbols.some((s) => s.exported || s.default) || t.some((x, i) => (is(i, "export") && is(i + 1, "default")) || (is(i, "module") && is(i + 1, ".") && is(i + 2, "exports")) || (is(i, "exports") && is(i + 1, ".")));
   const other = t.some((x, i) => x.t === "str" && OTHER_TOOL.test(x.v) && (is(i - 1, "from") || (is(i - 1, "(") && is(i - 2, "require"))));
   const runs = isTestPath(path) && (other || !gives) && ((deeper && !gives) || !/(^|[/._-])(set-?up|teardown|config|global|helpers?|utils?|fixtures?|mocks?|__mocks__|support|common)([/._-]|$)/i.test(path));
   if (!found && t.length && (/\.(test|spec)\.[cm]?[jt]sx?$/.test(path) || runs)) {
@@ -734,6 +755,9 @@ function jsTests({ t, to, r, v, is, id, skip, angle, add, comments }, path) {
   }
   // `describe("B", () => behaves(makeB))`: its tests stand in a function, under titles that are not read here.
   else for (const s of within) if (!r.symbols.some((x) => x.kind === "test" && x.from > s.from && x.from <= s.to)) add("test", `${s.title} > ${UNSAID}`, s.to, s.to, -1);
+  // `module.exports = { "adds": function () { … } }` is a file of tests for mocha's `exports` and a helper for any other tool: which one it
+  // is stands in the settings of the package (ODIN-1154).
+  if (!r.symbols.some((s) => s.kind === "test") && isTestPath(path) && t.some((_, i) => (is(i, "module") && is(i + 1, ".") && is(i + 2, "exports")) || (is(i, "exports") && (is(i + 1, ".") || is(i + 1, "["))))) r.exported = { name: ANY_TEST, kind: "test", line: t.at(-1).line, end: t.at(-1).line, hash: hashOf(t, 0, t.length - 1) };
 }
 
 /** Names declared inside a definition: they belong to it, and a call to one of them leads nowhere else. */
@@ -779,8 +803,11 @@ function jsInner(C) {
 /** A path whose last part has no extension: `bin/cart`, `../lib/worker`. */
 const SCRIPT = /^(\.{0,2}\/)*[\w@-]+(\/[\w@-]+)*$/;
 
-/** The longest text a command is looked for in. */
-const LONGEST_LINE = 500;
+/** A line that begins with a program that runs files or scripts, or has one behind a sign of the shell. */
+const COMMAND = /^(node|npx|npm|pnpm|yarn|bunx|tsx|ts-node|bun|deno|python3?)\s/;
+const LONG_COMMAND = /(^|[\s;&|(])(node|npx|npm|pnpm|yarn|bunx|tsx|ts-node|bun|deno|python3?)\s/;
+/** A text that begins with the address of another machine, by its name: what stands behind it is no file of this repository. */
+const ELSEWHERE = /^(https?|wss?|ftp):\/\/(?![^/:]{0,250}\b(localhost|test|local|internal|lan|home)(:\d+)?(\/|$))[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,24}(:\d+)?(\/|$)/i;
 
 function jsRefs({ t, r, v, is, id, skip, angle, decl, to }) {
   const known = new Set(r.symbols.filter((s) => !s.owner).map((s) => s.name));
@@ -812,23 +839,106 @@ function jsRefs({ t, r, v, is, id, skip, angle, decl, to }) {
   t.forEach((x, i) => x.t === "str" && STUBS.test(x.v) && is(i - 1, "from") && id(i - 2) && stubs.add(id(i - 2)));
   t.forEach((_, i) => {
     const name = is(i - 2, ":") ? id(i - 3) : id(i - 1); // `const proxyquire: any = …`
-    if (!is(i, "=") || !name) return;
-    const end = stubAt(i + 1);
-    if (end && !is(end, "(")) stubs.add(name);
+    // `const { default: x } = require("esmock")`: its name stands inside.
+    const inner = is(i, "=") && is(i - 1, "}") && id(i - 2) && is(i - 3, ":") && is(i - 4, "default") ? id(i - 2) : null;
+    if (!is(i, "=") || !(name || inner)) return;
+    // The same taken in by `await import(…)`.
+    const awaited = is(i + 1, "await") && is(i + 2, "import") && is(i + 3, "(") && t[i + 4]?.t === "str" && STUBS.test(t[i + 4].v) && is(i + 5, ")");
+    const end = awaited ? i + 6 : stubAt(i + 1);
+    if (end && !is(end, "(")) stubs.add(inner ?? name);
   });
   // Whether the file starts programs or workers: a text without an extension can then name a module they begin in.
-  const starts = t.some((x) => (x.t === "str" ? /^(node:)?(child_process|worker_threads|cluster)$|^(execa|zx|tinyexec|cross-spawn|bun)$/.test(x.v) : /^(fork|Worker|Bun)$/.test(x.v)));
+  const starts = t.some((x) => (x.t === "str" ? startsPrograms(x.v) : /^(fork|Worker|Bun|Deno)$/.test(x.v)));
+  const started = startsOf({ t, to, is, id, v, skip }, r, starts);
+  for (const at of started.cuts) r.refs.push({ at, name: "", kind: "module", line: t[at].line });
+  // A file is told by its text, below; in another folder it is told here, too.
+  for (const { at, ...ref } of started.refs) if (ref.kind !== "file" || ref.open || ref.cwd !== undefined) r.refs.push({ at, ...ref, line: t[at].line, ...(ref.kind === "file" ? { runs: true } : ref.kind === "script" ? { node: true } : {}) });
   /** A program or module by its path without an extension: `bin/cart`. */
-  const script = (at, name, run = starts || /^\.{1,2}\//.test(name)) => {
-    r.refs.push({ at, name, kind: "script", line: t[at].line, ...(run ? { module: true } : {}) });
+  const script = (at, name, run = starts || /^\.{1,2}\//.test(name), more = {}) => {
+    r.refs.push({ at, name, kind: "script", line: t[at].line, ...(run ? { module: true } : {}), ...more, ...started.inside.get(at) });
   };
+  /** What a line of words starts by a name: a script of the package, a program of the repository, a folder. */
+  const line = (at, text, more) => {
+    const { found, cut } = startedBy(text);
+    if (cut) r.refs.push({ at, name: "", kind: "module", line: t[at].line });
+    for (const ref of found) if (ref.kind !== "file") r.refs.push({ at, ...ref, line: t[at].line, ...(ref.kind === "script" ? { node: true } : {}), text: true, ...more });
+  };
+  /** Whether a text is the rest of an address on another machine: `https://cdn.example.com/${v}/cart.js`, `new URL("/cart.js", "https://…")`. */
+  const away = (i) => {
+    if (is(i - 1, "(") && is(i - 2, "URL") && is(i + 1, ",") && t[i + 2]?.t === "str" && is(i + 3, ")")) return ELSEWHERE.test(t[i + 2].v);
+    let k = i;
+    for (let n = 0; n < 20 && k > 0 && is(k - 1, "}") && opened.has(k - 1); n++) k = opened.get(k - 1) - 1;
+    return k !== i && t[k]?.t === "str" && ELSEWHERE.test(t[k].v);
+  };
+  const opened = new Map([...to].map(([a, b]) => [b, a]));
   /** `path.join(__dirname, "..", "src", "index.js")`: the path its written parts give, "" where there is none. */
   const joined = (i) => {
     if (!/^(join|resolve)$/.test(id(i) ?? "") || !is(i + 1, "(") || !to.has(i + 1)) return "";
+    const close = to.get(i + 1);
     const parts = [];
-    for (let k = i + 2; k < to.get(i + 1); k = skip(k)) if (t[k].t === "str") parts.push(t[k].v);
+    for (let k = i + 2; k < close; k = skip(k)) if (t[k].t === "str") parts.push(t[k].v);
     const path = parts.length ? posix.join(...parts) : "";
     return path.length <= 200 ? path : "";
+  };
+  /**
+   * The same with where it begins: { path, open }. `join(CLI, "src/index.js")` with `CLI` written in this file is that folder's; where it is
+   * worked out (`open`), the file can stand in any folder, though one of that name stands beside this one, too (ODIN-1154).
+   */
+  const placed = (i) => {
+    const path = joined(i);
+    if (!path) return { path };
+    const first = i + 2;
+    let end = first;
+    while (end < to.get(i + 1) && !is(end, ",")) end = skip(end);
+    if (t[first].t === "str" || is(first, "__dirname") || (is(first, "process") && is(first + 2, "cwd"))) return { path };
+    const whole = started.place(i, to.get(i + 1) + 1);
+    if (whole !== null && whole.length <= 200) return { path: whole };
+    return { path, ...(started.place(first, end) === null ? { open: true } : {}) };
+  };
+  /** The files a setting names, as { said } or { from }, a constant of another file; `r.untold` where one is worked out. */
+  const looked = new Set();
+  let readTo = 0;
+  const setting = (key, first, depth = 0) => {
+    if (depth && looked.has(`${key} ${first}`)) return;
+    looked.add(`${key} ${first}`);
+    // `resolver: { … resolver: … }`: the outer one was read to its end.
+    if (!SETUP_KEY.test(key) && first < readTo) return;
+    let end = first;
+    while (end < t.length && !/^[,;)\]}]$/.test(v(end)) && !(end > first && t[end].line > t[end - 1].line && depth)) end = skip(end);
+    const put = (x) => (r.setups ??= []).push(x);
+    if (is(first, "[") && skip(first) === end) {
+      for (let k = first + 1; k < to.get(first); ) {
+        let next = k;
+        while (next < to.get(first) && !is(next, ",")) next = skip(next);
+        if (next > k) setting(key, is(k, ".") && is(k + 1, ".") ? k + 3 : k, depth + 1);
+        k = next + 1;
+      }
+      return;
+    }
+    let some = false;
+    if (!SETUP_KEY.test(key)) readTo = Math.max(readTo, end);
+    for (let k = first; k < end; k++) {
+      // `setupFiles: find("begin")`: what a function gives is not read.
+      if (SETUP_KEY.test(key) && id(k) && is(k + 1, "(") && !GIVES_PATH.test(id(k))) r.untold = true;
+      const said = t[k].t === "str" ? t[k].v : placed(k).path;
+      // A name that stands for itself: a constant of this file, or of another one.
+      const name = !said && id(k) && !is(k - 1, ".") && !is(k + 1, ".") && !is(k + 1, "(") && !is(k + 1, ":") ? id(k) : null;
+      const at = name && depth < 6 ? constant(name) : undefined;
+      if (said) put({ said });
+      else if (at !== undefined) setting(key, at, depth + 1);
+      else if (name && r.imports.some((m) => m.default === name || m.names.some((n) => n.local === name))) put({ from: name, ...(SETUP_KEY.test(key) ? { sure: true } : {}) });
+      else continue;
+      some = true;
+    }
+    if (!some && SETUP_KEY.test(key) && end > first && !(end === first + 1 && /^(undefined|null|false|true)$/.test(v(first)))) r.untold = true;
+  };
+  /** Where the value of a constant of this file begins. */
+  const constant = (name) => (constants ??= new Map(t.flatMap((_, k) => (/^(const|let|var)$/.test(v(k)) && id(k + 1) ? valueAt(k + 1) : [])))).get(name);
+  let constants;
+  const valueAt = (k) => {
+    let at = k + 1;
+    if (is(at, ":")) while (at < k + 40 && at < t.length && !is(at, "=") && !is(at, ";")) at = skip(at);
+    return is(at, "=") ? [[id(k), at + 1]] : [];
   };
   let within = 0; // where the call ends whose parts were put together
   for (let i = 0; i < t.length; i++) {
@@ -848,30 +958,47 @@ function jsRefs({ t, r, v, is, id, skip, angle, decl, to }) {
     // A file named beside this one: a worker, or one another program is given to run. `..` says only where to begin.
     if (name === "URL" && is(i + 1, "(") && t[i + 2]?.t === "str" && is(i + 3, ",") && is(i + 4, "import") && is(i + 6, "meta") && /^\.\.?\/(?!((.*\/)?\.{1,2}\/?)?$)/.test(t[i + 2].v)) r.refs.push({ at: i, name: t[i + 2].v, kind: "module", address: true, line: t[i].line });
     // The files a test tool runs before every test, where its settings name them.
-    if (TEST_SETTING.test(name ?? "") && !/^(require|import)$/.test(name) && is(i + 1, ":")) {
-      let last = (is(i + 2, "[") && to.get(i + 2)) || i + 2;
-      while (t[last + 1] && !is(last + 1, ",") && !is(last + 1, "}")) last = to.get(last + 1) ?? last + 1;
-      r.setups = [...(r.setups ?? []), ...t.slice(i + 2, last + 1).flatMap((x, k) => (x.t === "str" ? x.v : joined(i + 2 + k) || []))];
+    if (TEST_SETTING.test(name ?? "") && !/^(require|import)$/.test(name) && !is(i - 1, ".")) {
+      if (is(i + 1, ":")) setting(name, i + 2);
+      // `{ setupFiles }`
+      else if (SETUP_KEY.test(name) && (is(i - 1, "{") || is(i - 1, ",")) && (is(i + 1, ",") || is(i + 1, "}"))) setting(name, i);
+    }
+    // mocha's other way to write tests: `ui: "exports"`.
+    if (name === "ui" && is(i + 1, ":") && t[i + 2]?.t === "str" && t[i + 2].v === "exports") r.exportsUi = true;
+    // Where jest's `<rootDir>` is, when a setting moves it.
+    if (name === "rootDir" && is(i + 1, ":")) {
+      let end = i + 2;
+      while (end < t.length && !/^[,;)\]}]$/.test(v(end))) end = skip(end);
+      const at = end === i + 3 && t[i + 2].t === "str" ? t[i + 2].v : started.place(i + 2, end);
+      (r.roots ??= []).push(at);
     }
     // A program or a worker started by the name of its file: `join(here, "worker.mjs")`.
+    const said = t[i].t === "str" ? t[i].v : null;
     const taken = is(i - 1, "from") || is(i - 1, "import") || (is(i - 1, "(") && /^(import|require)$/.test(id(i - 2) ?? "")); // An import, read as one.
-    if (t[i].t === "str" && !taken && t[i].v.length <= 200 && /^[\w@.\-/]+\.([cm]?[jt]sx?|py)$/.test(t[i].v)) r.refs.push({ at: i, name: t[i].v, kind: "file", line: t[i].line, ...(starts && i > within ? { runs: true } : {}) });
-    // One without an extension: `bin/cart`, or a module `fork` finds as an import does.
-    else if (t[i].t === "str" && !taken && t[i].v.length <= 200 && t[i].v.includes("/") && SCRIPT.test(t[i].v)) script(i, t[i].v);
-    // The same in a line of words: `execSync("node build.mjs --fast")`, `run("A=1 ./src/cli.js | cat")`, `./bin/cart --help`.
-    else if (t[i].t === "str" && !taken && t[i].v.length <= LONGEST_LINE && /[\s"']/.test(t[i].v) && /[./]/.test(t[i].v)) {
-      const command = starts || /^(node|npx|tsx|ts-node|bun|deno|python3?)\s/.test(t[i].v);
-      for (const w of new Set(t[i].v.split(/[\s"'`;|&()=<>]+/))) {
-        if (!w.includes("/") && !command) continue;
-        if (/^[\w@.\-/]+\.([cm]?[jt]sx?|py)$/.test(w)) r.refs.push({ at: i, name: w, kind: "file", line: t[i].line });
-        else if (w.includes("/") && SCRIPT.test(w)) script(i, w, command);
-      }
+    if (said !== null && !taken && said.length <= 200 && /^[\w@.\-/]+\.([cm]?[jt]sx?|py)$/.test(said)) {
+      if (!away(i)) r.refs.push({ at: i, name: said, kind: "file", line: t[i].line, ...(starts && i > within ? { runs: true } : {}), ...started.inside.get(i) });
     }
+    // One without an extension: `bin/cart`, or a module `fork` finds as an import does.
+    else if (said !== null && !taken && said.length <= 200 && said.includes("/") && SCRIPT.test(said)) script(i, said);
+    // The same in a line of words: `execSync("node build.mjs --fast")`, `run("A=1 ./src/cli.js | cat")`, `./bin/cart --help`.
+    else if (said !== null && !taken && said.length <= LONGEST_LINE && /[\s"']/.test(said)) {
+      const command = starts || COMMAND.test(said);
+      // Behind `cd packages/a` a path begins there.
+      const moved = command && /(^|[\s;&|(])cd\s/.test(said) ? { open: true } : {};
+      if (/[./]/.test(said)) for (const w of new Set(said.replace(/\\(?=["'`])/g, "").split(/[\s"'`;|&()=<>]+/))) {
+        if (!w.includes("/") && !command) continue;
+        if (/^[\w@.\-/]+\.([cm]?[jt]sx?|py)$/.test(w)) r.refs.push({ at: i, name: w, kind: "file", line: t[i].line, ...(command ? { node: true } : {}), ...started.inside.get(i), ...moved });
+        else if (w.includes("/") && SCRIPT.test(w)) script(i, w, command, moved);
+      }
+      if (command && !started.read.has(i)) line(i, said, { ...started.inside.get(i), ...moved });
+    }
+    // One too long to be read: what it starts cannot be told.
+    else if (said !== null && !taken && said.length > LONGEST_LINE && LONG_COMMAND.test(said.slice(0, LONGEST_LINE))) r.refs.push({ at: i, name: "", kind: "module", line: t[i].line });
     // `path.join(__dirname, "..", "bin", "cart")`: a path in its parts.
-    const path = joined(i);
-    if (path && SCRIPT.test(path)) script(i, path);
+    const { path, open } = placed(i);
+    if (path && SCRIPT.test(path)) script(i, path, undefined, open ? { open } : {});
     else if (/^[\w@.\-/]+\/[\w@.-]+\.([cm]?[jt]sx?|py)$/.test(path)) {
-      r.refs.push({ at: i, name: path, kind: "file", line: t[i].line, ...(starts ? { runs: true } : {}) });
+      r.refs.push({ at: i, name: path, kind: "file", line: t[i].line, ...(starts ? { runs: true } : {}), ...(open ? { open } : {}) });
       within = to.get(i + 1);
     }
     // `require.resolve("./cli")`: whoever asks where a module stands is about to run it.
@@ -964,6 +1091,12 @@ const ATTR_TEST = /^(test|rstest|test_case|test_matrix|quickcheck|parameterized|
 
 /** Macros of the language and of testing that only read what they are given. */
 const PLAIN_MACRO = /^((debug_)?assert(?!_matches)\w*|print|println|eprint|eprintln|format|format_args|write|writeln|panic|todo|unimplemented|unreachable|vec|dbg|json|concat|stringify|env|option_env|include\w*|cfg|line|file|column|bail|ensure|anyhow|trace|debug|info|warn|error)$/;
+
+/** What gives a program of the crate by its name, and what builds one of its examples. */
+const OWN_PROGRAM = /^(get_)?cargo_bin|^(main_binary|get_test_bin)$/;
+const OWN_EXAMPLE = /^compile_examples?$/;
+/** Macros whose text is only shown to a person. */
+const PRINTS = /^(e?print(ln)?|panic|todo|unimplemented|unreachable|bail|trace|debug|info|warn|error)$/;
 
 function readRust(text) {
   const C = reading(text, "rust");
@@ -1457,6 +1590,38 @@ function readRust(text) {
   for (const u of [...r.uses, ...r.within]) if (u.alias) known.add(u.alias);
   // Where `use other::*` brings in names this file does not say.
   const globs = [...r.uses, ...r.within].some((u) => u.glob);
+  // `use assert_cmd::cargo::cargo_bin_cmd as cart;`
+  const renamed = new Map([...r.uses, ...r.within].filter((u) => u.alias && (OWN_PROGRAM.test(u.path.at(-1)) || OWN_EXAMPLE.test(u.path.at(-1)))).map((u) => [u.alias, u.path.at(-1)]));
+  const commands = t.some((x) => x.t === "id" && /^(Command|cmd|duct|xshell|run_script)$/.test(x.v));
+  const from = new Map([...r.uses, ...r.within].filter((u) => u.alias).map((u) => [u.alias, u.path]));
+  /**
+   * Whether what is called at `i` starts a program that is not known to be harmless: `Command::new("make")`, under any name; `cmd!(sh, "make
+   * e2e")`; `duct::cmd("make", …)`. One of the repository's own, built by cargo, is found below. Another `Command`, clap's, starts nothing.
+   */
+  const startsOther = (i) => {
+    const macro = is(i, "cmd") && is(i + 1, "!");
+    const open = macro ? i + 2 : i + 1;
+    if (!is(open, "(") && !(macro && (is(open, "[") || is(open, "{")))) return false;
+    let first = open + 1;
+    if (is(i, "new")) {
+      if (!is(i - 1, "::") || !id(i - 2)) return false;
+      const said = is(i - 3, "::") ? [id(i - 4), id(i - 2)] : (from.get(id(i - 2)) ?? [id(i - 2)]);
+      if (said.at(-1) !== "Command" || said.includes("clap") || (said.length > 1 && from.get(said[0])?.includes("clap"))) return false;
+      if (said.length === 1 && [...r.uses, ...r.within].some((u) => u.glob && u.path.includes("clap"))) return false;
+    } else if (!macro) {
+      const said = is(i - 1, "::") ? [id(i - 2)] : from.get(id(i));
+      if (is(i - 1, ".") || !said || !RUN_CRATES.test(said[0] ?? "") || /^[A-Z]/.test(id(i) ?? "A")) return false;
+      if (is(i, "new")) return false;
+    }
+    const end = to.get(open) ?? open;
+    // The shell comes first: `cmd!(sh, "make e2e")`.
+    if (macro) while (first < end && t[first].t !== "str") first += 1;
+    for (let k = open + 1; k < end; k++) if (OWN_PROGRAM.test(id(k) ?? "") || (t[k].t === "str" && /^CARGO$|^CARGO_BIN_EXE_|(^|\/)target\//.test(t[k].v))) return false;
+    if (t[first]?.t !== "str" || !(is(first + 1, ")") || is(first + 1, ",") || is(first + 1, "]") || is(first + 1, "}"))) return true;
+    const [word = "", ...more] = shellWords(t[first].v)[0] ?? [];
+    if (/(^|\/)git(\.exe)?$/.test(word)) return (macro && gitRuns(more.map((w) => (w.includes("{") ? {} : { v: w }))) === true) || "git";
+    return !harmless(word) && !/(^|\/)cargo(\.exe)?$/.test(word);
+  };
   let attrsRead = 0;
   for (let i = 0; i < t.length; i++) {
     // An attribute runs the macro it names, and the functions it names in quotes: `#[serde(default = "rate")]`. What else stands in it is
@@ -1499,13 +1664,21 @@ function readRust(text) {
     // A program of the repository that is run: `env!("CARGO_BIN_EXE_pay")`, `Command::new("target/debug/pay")`, `Command::cargo_bin("pay")`.
     // With no name written, as in `cargo_bin(env!("CARGO_PKG_NAME"))`, it is one of the crate's own; `cargo` itself can run any.
     let program = t[i].t === "str" ? t[i].v.match(/^CARGO_BIN_EXE_(.+)$|(?:^|[/\s"'])target\/(?:[\w.-]+\/)?(?:debug|release)\/([\w-]+)(?:\.exe)?(?=$|[\s"';|&])/)?.slice(1).find(Boolean) : undefined;
-    if (/^(get_)?cargo_bin|^(main_binary|get_test_bin)$/.test(id(i) ?? "") && !is(i - 1, "fn")) {
+    const starter = is(i - 1, "fn") ? "" : (renamed.get(id(i)) ?? id(i) ?? "");
+    if (OWN_PROGRAM.test(starter)) {
       const open = is(i + 1, "!") ? i + 2 : i + 1;
       if (is(open, "(") || (is(i + 1, "!") && (is(open, "[") || is(open, "{")))) program = t[open + 1]?.t === "str" ? t[open + 1].v : "";
     }
+    // `snapbox::cmd::compile_example("cart", [])`, and all of them at once.
+    if (OWN_EXAMPLE.test(starter) && is(i + 1, "(")) program = starter === "compile_example" && t[i + 2]?.t === "str" ? `example ${t[i + 2].v}` : "*";
+    // What is only shown starts nothing: `panic!("cargo run failed")`, `.expect("cargo build works")`.
+    const shown = t[i].t === "str" && is(i - 1, "(") && ((is(i - 2, "!") && PRINTS.test(id(i - 3) ?? "")) || (is(i - 2, "expect") && is(i - 3, ".")));
     // `Command::new(env!("CARGO"))`, `cmd!(sh, "cargo run")`, `.join("target").join("debug").join("pay")`: which one is not read here.
-    if (t[i].t === "str" && (/^(cargo|CARGO)$|(^|[\s;|&])cargo\s(.*\s)?(run|r|build|b)\b|(^|\/)target\/([\w.-]+\/)?(debug|release)\/?$|(^|[/\s])target\/(\{|([\w.-]+\/)?(debug|release)\/examples\/)/.test(t[i].v) || (/^(debug|release)$/.test(t[i].v) && is(i - 1, "(") && /^(join|push)$/.test(id(i - 2) ?? "")))) program = "*";
+    if (t[i].t === "str" && !shown && (/^CARGO$|(^|\/)cargo(\.exe)?$|(^|[\s;|&(`/])cargo\s([^\n]{0,200}\s)?(run|r|build|b)\b|(^|\/)target\/([\w.-]+\/)?(debug|release)\/?$|(^|[/\s])target\/(\{|([\w.-]+\/)?(debug|release)\/examples\/)/.test(t[i].v) || (/^(debug|release)$/.test(t[i].v) && is(i - 1, "(") && /^(join|push)$/.test(id(i - 2) ?? "")))) program = "*";
     if (/^(escargot|current_exe|trycmd)$/.test(id(i) ?? "")) program = "*";
+    // `Command::new("./run.sh")`, `Command::new("bash").arg("tools/run.sh")`, `Command::new("make")`: they can start anything.
+    const other = commands && ((t[i].t === "str" && !shown && SCRIPT_FILE.test(t[i].v)) || (id(i) && startsOther(i)));
+    if (other) program = other === "git" ? (program ?? "git?") : "?";
     if (is(i, "trybuild")) program = "?"; // It builds files of their own against the whole library.
     if (program !== undefined) r.refs.push({ at: i, name: program, kind: "program", line: t[i].line });
     if (is(i, "include") && is(i + 1, "!") && t[i + 3]?.t === "str") r.refs.push({ at: i, name: t[i + 3].v, kind: "file", line: t[i].line });
@@ -1570,198 +1743,6 @@ function readRust(text) {
   return r;
 }
 
-// ---------------------------------------------------------------- Python
-
-function readPython(text) {
-  const C = reading(text, "python");
-  const { t, to, r, v, is, id, skip, add, decl, comments } = C;
-  const starts = [0];
-  for (let k = 0; k < text.length; k++) if (text[k] === "\n") starts.push(k + 1);
-  // Token indexes that begin a logical line outside every bracket, with their column.
-  const heads = [];
-  for (let i = 0, lastLine = 0; i < t.length; i++) {
-    if (t[i].line !== lastLine && !(i && t[i - 1].v === "\\")) heads.push({ i, col: t[i].at - starts[t[i].line - 1] });
-    lastLine = t[i].line;
-    if (to.has(i)) {
-      i = to.get(i);
-      lastLine = t[i]?.line ?? lastLine;
-    }
-  }
-  const col = new Map(heads.map((h) => [h.i, h.col]));
-  const blockEnd = (h) => {
-    for (let k = h + 1; k < heads.length; k++) if (heads[k].col <= heads[h].col) return heads[k].i - 1;
-    return t.length - 1;
-  };
-  const params = (open, from) => {
-    const end = to.get(open) ?? open;
-    for (let i = open + 1; i < end; i++) {
-      if (to.has(i)) {
-        i = to.get(i);
-        continue;
-      }
-      if (id(i) && (is(i - 1, "(") || is(i - 1, ",") || is(i - 1, "*"))) {
-        r.locals.push({ from, name: id(i) });
-        decl.add(i);
-        if (is(i + 1, ":") && /^[A-Z]/.test(id(i + 2) ?? "")) r.bindings.push({ from, name: id(i), type: id(i + 2) });
-      }
-    }
-  };
-  const docstring = (i) => (t[i]?.t === "str" ? plainDoc(t[i].v) : undefined);
-  const classes = [];
-  /** Where the last function so far ends, and the names of the values at the file's top level. */
-  let fnEnd = -1;
-  const values = new Set();
-  let decorated = null;
-  for (let h = 0; h < heads.length; h++) {
-    const { i, col: c } = heads[h];
-    while (classes.length && classes.at(-1).to < i) classes.pop();
-    const cls = classes.at(-1);
-    let k = i;
-    if (is(k, "@")) {
-      decorated ??= i;
-      continue;
-    }
-    const from = decorated ?? i;
-    decorated = null;
-    if (is(k, "async")) k += 1;
-    // Something inside a function belongs to it.
-    const inFn = i <= fnEnd;
-    if ((is(k, "def") || is(k, "class")) && id(k + 1) && !inFn && (c === 0 || (cls && c === cls.bodyCol))) {
-      const end = blockEnd(h);
-      const name = id(k + 1);
-      let colon = k + 2;
-      while (colon < t.length && !is(colon, ":")) colon = skip(colon);
-      if (is(k, "class")) {
-        const s = add("class", cls ? `${cls.name}.${name}` : name, from, end, k + 1, { lineAt: from });
-        s.doc = docstring(colon + 1) ?? docAbove(comments, t[from].line, () => true);
-        s.exported = !name.startsWith("_");
-        if (is(k + 2, "(")) {
-          for (let b = k + 3; b < (to.get(k + 2) ?? k + 3); b++) if (id(b) && !is(b + 1, "=") && !is(b + 1, ".") && !is(b - 1, "=")) r.refs.push({ at: b, name: id(b), kind: "extends", line: t[b].line, from: s.from, owner: s.name });
-        }
-        classes.push({ name: s.name, to: end, bodyCol: col.get(heads[h + 1]?.i) ?? c + 4 });
-      } else {
-        const kind = name.startsWith("test_") || name === "test" ? "test" : cls ? "method" : "function";
-        const s = add(kind, cls ? `${cls.name}.${name}` : name, from, end, k + 1, { lineAt: from, ...(cls ? { owner: cls.name } : {}) });
-        s.doc = docstring(colon + 1) ?? docAbove(comments, t[from].line, () => true);
-        s.exported = !name.startsWith("_");
-        fnEnd = Math.max(fnEnd, s.to);
-        if (is(k + 2, "(")) params(k + 2, s.from);
-        for (let b = s.from + 1; b <= s.to; b++) {
-          if (id(b) && is(b + 1, "=") && !is(b - 1, ".") && !is(b + 2, "=")) {
-            r.locals.push({ from: s.from, name: id(b) });
-            let j = b + 2;
-            while (id(j) && is(j + 1, ".")) j += 2;
-            if (/^[A-Z][a-z]/.test(id(j) ?? "") && is(j + 1, "(")) r.bindings.push({ from: s.from, name: id(b), type: id(j) });
-          } else if ((is(b, "def") || is(b, "class")) && id(b + 1) && b !== k) r.locals.push({ from: s.from, name: id(b + 1), fn: true });
-          else if (is(b, "for") && id(b + 1)) r.locals.push({ from: s.from, name: id(b + 1) });
-          else if (is(b, "self") && is(b + 1, ".") && id(b + 2) && is(b + 3, "=") && cls) {
-            let j = b + 4;
-            while (id(j) && is(j + 1, ".")) j += 2;
-            if (/^[A-Z][a-z]/.test(id(j) ?? "") && is(j + 1, "(")) r.fields[`${cls.name}.${id(b + 2)}`] = id(j);
-          }
-        }
-      }
-      continue;
-    }
-    if (is(i, "from") || is(i, "import")) {
-      const line = t[i].line;
-      let p = i + 1;
-      const dotted = () => {
-        let s = "";
-        while (is(p, ".")) {
-          s += ".";
-          p += 1;
-        }
-        while (id(p) && !is(p, "import")) {
-          s += id(p);
-          decl.add(p);
-          p += 1;
-          if (is(p, ".")) {
-            s += ".";
-            p += 1;
-          } else break;
-        }
-        return s;
-      };
-      if (is(i, "from")) {
-        const spec = dotted();
-        if (!is(p, "import")) continue;
-        p += 1;
-        let end = t.length;
-        if (is(p, "(")) {
-          end = to.get(p) ?? end;
-          p += 1;
-        }
-        const names = [];
-        let star;
-        while (p < end && (t[p].line === line || end < t.length)) {
-          if (is(p, "*")) star = true;
-          if (id(p)) {
-            const imported = id(p);
-            decl.add(p);
-            let local = imported;
-            if (is(p + 1, "as")) {
-              local = id(p + 2);
-              decl.add(p + 2);
-              p += 2;
-            }
-            names.push({ imported, local });
-          }
-          p += 1;
-        }
-        r.imports.push({ spec, names, star, line });
-      } else {
-        while (t[p]?.line === line) {
-          const spec = dotted();
-          let as;
-          if (is(p, "as")) {
-            as = id(p + 1);
-            decl.add(p + 1);
-            p += 2;
-          }
-          if (spec) r.imports.push({ spec, names: [], module: as ?? spec, line });
-          if (!is(p, ",")) break;
-          p += 1;
-        }
-      }
-      continue;
-    }
-    if (c === 0 && id(i) && !PY_KEY.has(id(i)) && (is(i + 1, "=") || is(i + 1, ":")) && !is(i + 2, "=") && !values.has(id(i))) {
-      values.add(id(i));
-      let end = i;
-      while (end + 1 < t.length && !col.has(end + 1)) end += 1;
-      const s = add(/^[A-Z][A-Z0-9_]*$/.test(id(i)) ? "constant" : "variable", id(i), i, end, i);
-      s.doc = docAbove(comments, t[i].line, () => true);
-      s.exported = !id(i).startsWith("_");
-    }
-  }
-  const known = new Set(r.symbols.filter((s) => !s.owner).map((s) => s.name));
-  for (const imp of r.imports) for (const n of [...imp.names.map((x) => x.local), imp.module]) if (n) known.add(n.split(".")[0]);
-  for (let i = 0; i < t.length; i++) {
-    const name = id(i);
-    if (!name || decl.has(i) || PY_KEY.has(name) || is(i - 1, "def") || is(i - 1, "class")) continue;
-    const member = is(i - 1, ".");
-    let receiver;
-    if (member) {
-      const chain = [];
-      let k = i - 1;
-      while (is(k, ".")) {
-        const x = id(k - 1);
-        if (!x || chain.length >= LONGEST_CHAIN) {
-          chain.unshift("?");
-          break;
-        }
-        chain.unshift(x);
-        k -= 2;
-      }
-      receiver = chain.join(".");
-    }
-    if (is(i + 1, "(")) r.refs.push({ at: i, name, kind: "call", member, receiver, line: t[i].line });
-    else if (!is(i + 1, "=") && !is(i + 1, ".") && known.has(member ? receiver.split(".")[0] : name)) r.refs.push({ at: i, name, kind: "use", member, receiver, line: t[i].line });
-  }
-  return r;
-}
-
 /**
  * Which definition each call stands in (the innermost one), and which names are the definition's own. Token positions do not leave
  * this function.
@@ -1809,5 +1790,9 @@ function hold(r, typed) {
 export function read(path, text) {
   const lang = langOf(path);
   if (!lang) return null;
-  return hold(lang === "js" ? readJs(text, path) : lang === "rust" ? readRust(text) : readPython(text), /\.[cm]?tsx?$/.test(path));
+  const r = hold(lang === "js" ? readJs(text, path) : lang === "rust" ? readRust(text) : LANGUAGES[lang].read(text, path, { reading, plainDoc, docAbove }), /\.[cm]?tsx?$/.test(path));
+  // A helper that hands its words to git is called from anywhere: whether any file has words with which git runs something.
+  if (GIT_SAYS.test(text)) r.git = true;
+  if (GIT_ENV.test(text)) r.gitEnv = true;
+  return r;
 }
