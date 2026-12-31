@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { argv, checksOf, cleanEnv, leftOut, looksOnly, notStarted, parseArgs, PROGRAMS, run, startable, told, wrong } from "./check.mjs";
+import { argv, checksOf, cleanEnv, leftOut, looksOnly, notStarted, parseArgs, PROGRAMS, run, sampleOf, startable, told, wrong } from "./check.mjs";
 import { endedOf } from "./runner.mjs";
 
 const write = (root, files) => {
@@ -43,6 +43,15 @@ test("a package inside another whose own check nothing at the top runs is named,
     ["npm run lint --workspace=web", ["api", "web (typecheck)"]], ["pnpm --filter @acme/web lint", ["api", "web (typecheck)"]], ["yarn workspace @acme/api lint", ["api (typecheck)", "web"]],
     ["pnpm --filter './web' lint && pnpm --filter=api typecheck", ["api (lint)", "web (typecheck)"]], ["turbo run lint typecheck --filter=!api", ["api"]], ["pnpm --filter '@acme/*' lint", ["api (typecheck)", "web (typecheck)"]], ["eslint .", ["api", "web"]],
   ]) assert.deepEqual(left({ "package.json": of({ lint, all: "turbo run lint typecheck" }), "web/package.json": of(both, "@acme/web"), "api/package.json": of(both, "@acme/api") }), want, lint);
+});
+
+test("a package with settings for its types and no script for them is named, unless the top's own settings hold its files (ODIN-1154)", () => {
+  const left = (top) => {
+    const files = { "package.json": '{"scripts":{"lint":"eslint ."}}', "web/package.json": "{}", "web/tsconfig.json": "{}", ...(top ? { "tsconfig.json": top } : {}) };
+    return leftOut({ paths: Object.keys(files), text: (p) => files[p] ?? "" });
+  };
+  for (const top of ["", '{"include":["src"]}', '{"exclude":["web"]}', '{"files":[]}', '{"files":["a.ts"]}', '{"files":[],"references":[{"path":"./api"}]}']) assert.deepEqual(left(top), ["web (types)"], top);
+  for (const top of ["{}", '{"include":["web/src"]}', '{"include":["**/*"]}', '{"include":["./*/src"]}', '{"exclude":["node_modules","**/*.test.ts"]}', '{"files":[],"references":[{"path":"./web"}]}']) assert.deepEqual(left(top), [], top);
 });
 
 test("types are asked where a tsconfig.json holds no file of its own, or named as not checked", () => {
@@ -303,6 +312,117 @@ test("a check stops at the first command that finds something", async (t) => {
   assert.deepEqual([r.ok, r.stopped_at, r.commands.length], [false, "npm run typecheck", 1]);
   assert.match(told(r), /error: no such type/);
   assert.ok(!readFileSync(r.log, "utf8").includes("echo never"));
+});
+
+/** Stands where `npx` would: it finds one error wherever it is asked. */
+function fakeNpx(t) {
+  const bin = mkdtempSync(join(tmpdir(), "odin-bin-"));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, "npx"), "#!/bin/sh\necho \"use.ts(1,2): error TS2551: No tota. Did you mean 'total'?\"\nexit 2\n");
+  chmodSync(join(bin, "npx"), 0o755);
+  const { ODIN_ID_TOKEN: _i, CI: _c, ...own } = process.env;
+  return { ...own, PATH: `${bin}:${process.env.PATH}`, VILIHA_FAST_LOOP_DIR: join(bin, "kept") };
+}
+
+test("an error is told with its file, line and the tool's fix, and types a change cannot reach are left out and named (ODIN-1150)", { skip: process.platform === "win32" }, async (t) => {
+  const env = fakeNpx(t);
+  const two = { "a/package.json": "{}", "a/tsconfig.json": "{}", "a/one.ts": "export const a = 1;\n", "b/package.json": "{}", "b/tsconfig.json": "{}", "b/use.ts": "export const b = 1;\n" };
+  const now = { "b/use.ts": "export const b = 2;\n" };
+  const r = await run({ what: "check", root: work(t, two, now) }, { env });
+  assert.deepEqual([r.ok, r.commands, r.not_reached], [false, ["(cd b && npx tsc --noEmit)"], ["(cd a && npx tsc --noEmit)"]], JSON.stringify(r));
+  assert.deepEqual(r.problems, [{ file: "b/use.ts", line: 1, message: "No tota. Did you mean 'total'?", rule: "TS2551", fix: { what: "write total", sure: false } }]);
+  assert.match(told(r), /b\/use\.ts:1: No tota\. Did you mean 'total'\? \(TS2551\)\n {4}fix, only suggested: write total/);
+  // With --all, and in a pipeline, each is asked.
+  for (const [opts, more] of [[{ all: true }, {}], [{}, { CI: "true" }]]) {
+    const all = await run({ what: "check", root: work(t, two, now), ...opts }, { env: { ...env, ...more } });
+    assert.deepEqual([all.stopped_at, all.not_reached], ["(cd a && npx tsc --noEmit)", undefined]);
+  }
+  const none = await run({ what: "check", root: work(t, two, { "a/README.md": "x" }) }, { env });
+  assert.deepEqual([none.ok, none.commands, none.not_reached.length], [true, [], 2]);
+  assert.match(told(none), /Nothing here has to be checked for this change/);
+  // On the main branch only the last of several commits is seen, unless it is said where the change began.
+  const root = work(t, two, {});
+  for (const file of ["a/one.ts", "b/use.ts"]) {
+    write(root, { [file]: "export const c = 3;\n" });
+    execFileSync("git", ["-C", root, "add", "-A"]);
+    execFileSync("git", ["-C", root, "-c", "user.name=a", "-c", "user.email=a@b.example", "commit", "-qm", file]);
+  }
+  const last = await run({ what: "check", root }, { env });
+  assert.deepEqual([last.stopped_at, last.not_reached], ["(cd a && npx tsc --noEmit)", undefined]);
+  const since = await run({ what: "check", root, base: "HEAD~1" }, { env });
+  assert.deepEqual(since.not_reached, ["(cd a && npx tsc --noEmit)"]);
+});
+
+test("a build that failed is told beside a warning", { skip: process.platform === "win32" }, async (t) => {
+  const env = fakeNpx(t);
+  const bin = env.PATH.split(":")[0];
+  const warning = JSON.stringify({ reason: "compiler-message", message: { level: "warning", message: "unused", rendered: "warning: unused\n", spans: [] } });
+  writeFileSync(join(bin, "cargo"), `#!/bin/sh\necho '${warning}'\necho "error: failed to run custom build command for x-sys" >&2\nexit 101\n`);
+  chmodSync(join(bin, "cargo"), 0o755);
+  const r = await run({ what: "check", root: work(t, { "Cargo.toml": '[package]\nname = "x"\n' }, {}) }, { env });
+  assert.equal(r.ok, false);
+  assert.match(told(r), /failed to run custom build command/);
+});
+
+const FROM_CI = { ODIN_ID_TOKEN: "t", ODIN_COMPANY: "acme", ODIN_REPOSITORY: "app" };
+test("a pipeline runs a few of the tests that were not picked, and one that fails is reported with the pick (ODIN-1150)", async (t) => {
+  const { NODE_TEST_CONTEXT: _, ...own } = process.env;
+  const kept = mkdtempSync(join(tmpdir(), "odin-kept-"));
+  t.after(() => rmSync(kept, { recursive: true, force: true }));
+  // The change breaks a test ODIN did not name.
+  const go = async (more, extra = {}) => {
+    const root = work(t, { ...REPO, ...extra }, { "pay.mjs": "export const charge = (n) => n + n;\n", "mail.mjs": "export const sends = () => false;\n" });
+    const o = odin({ tests: [CHARGES] });
+    const r = await run({ what: "test", root, project: "shop", repo: "app" }, { env: { ...own, ...more, VILIHA_FAST_LOOP_DIR: kept }, ...o.deps });
+    return { r, ran: o.heard.map((h) => h.body.ran).find(Boolean) ?? o.heard.at(-1).body };
+  };
+  const { r, ran } = await go(FROM_CI);
+  assert.deepEqual([r.ok, r.sample, r.failed], [false, { asked: 1, failed: 1 }, [{ file: "mail.test.mjs", name: "sends" }]], JSON.stringify(r));
+  assert.deepEqual([ran.pick, ran.failed, ran.sampled], ["p1", r.failed, r.failed]);
+  assert.match(told(r), /A sample of 1 tests that were not picked ran, too: 1 failed\./);
+  // Off with the setting, and outside a pipeline.
+  assert.deepEqual([(await go(FROM_CI, { "odin-tests.json": '{"sample":0}' })).r.sample, (await go({})).r.sample], [undefined, undefined]);
+});
+
+test("the sample is the same for the same pick, never holds a picked test, and is no larger than asked", () => {
+  const tests = Array.from({ length: 40 }, (_, i) => ({ file: `${i % 2 ? "web" : "api"}/${i}.test.mjs`, name: `t${i}` }));
+  const of = (pick, more = {}) => sampleOf(tests, { picked: tests.slice(0, 5), pick, most: 10, ...more }).map((x) => x.name);
+  assert.equal(of("p1").length, 10);
+  assert.deepEqual(of("p1"), of("p1"));
+  assert.notDeepEqual(of("p1"), of("p2"));
+  assert.ok(!of("p1", { most: 50 }).some((n) => tests.slice(0, 5).some((x) => x.name === n)));
+  assert.ok(sampleOf(tests, { picked: [], packages: ["web"], pick: "p", most: 50 }).every((x) => x.file.startsWith("api/")), "a package that ran whole has none left");
+  assert.deepEqual(sampleOf(tests, { picked: [], pick: "p", most: 5 }, () => false), []);
+});
+
+test("with \"reads\", a test that passed is left out only where ODIN names it, until a file it read changes (ODIN-1150)", { skip: Number(process.versions.node.split(".")[0]) < 24 }, async (t) => {
+  const { NODE_TEST_CONTEXT: _, ODIN_ID_TOKEN: _i, ...own } = process.env;
+  const kept = mkdtempSync(join(tmpdir(), "odin-kept-"));
+  t.after(() => rmSync(kept, { recursive: true, force: true }));
+  const reading = 'import { test } from "node:test";\nimport { readFileSync } from "node:fs";\ntest("prices", () => { JSON.parse(readFileSync("price.json", "utf8")); });\n';
+  const files = { ...REPO, "price.json": "{}", "price.test.mjs": reading, "odin-tests.json": '{"reads":true}' };
+  const root = work(t, files, { "pay.mjs": "export const charge = (n) => n + n;\n" });
+  const PRICES = { file: "price.test.mjs", name: "prices", why: "it uses charge" };
+  const go = async (by_reads, changed = false) => {
+    await new Promise((done) => setTimeout(done, 30));
+    const o = odin({ tests: [CHARGES, PRICES], ...(by_reads ? { by_reads } : {}) });
+    const r = await run({ what: "test", root, project: "shop", repo: "app" }, { env: { ...own, VILIHA_FAST_LOOP_DIR: kept }, ...o.deps });
+    // A changed file is named as every changed one is; that a test read it is not.
+    assert.equal(JSON.stringify(o.heard).includes("price.json"), changed);
+    return [r.ok, r.ran, r.read_the_same];
+  };
+  const named = [{ file: "price.test.mjs", name: "prices", print: "p1", passed: true }];
+  assert.deepEqual(await go(named), [true, 2, undefined], "nothing is kept yet");
+  assert.deepEqual(await go(), [true, 2, undefined], "ODIN does not name it");
+  assert.deepEqual(await go(), [true, 2, undefined], "nothing says which code it passed on, so its receipt goes");
+  assert.deepEqual(await go(named), [true, 2, undefined]);
+  for (const other of [{ print: "p2" }, { passed: false }]) {
+    assert.deepEqual(await go([{ ...named[0], ...other }]), [true, 2, undefined], JSON.stringify(other));
+    await go(named);
+  }
+  assert.deepEqual(await go(named), [true, 1, 1]);
+  write(root, { "price.json": '{"n":1}' });
+  assert.deepEqual(await go(named, true), [true, 2, undefined]);
 });
 
 test("a package.json that holds no object stops nothing", () => {

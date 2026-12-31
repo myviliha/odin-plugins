@@ -1,5 +1,25 @@
 # ODIN plugin changelog
 
+## 0.7.48 (2026-12-31)
+
+- `/odin:tests` finds more of what a test uses, or always picks the test (ODIN-1154): a built program whose source has another name, setup
+  files named at the top of a workspace or through a constant, a program or worker whose name is worked out, another package's folder,
+  `npm run`, a package's own command, and rarer forms of Jest, Mocha, Bun, Deno and Rust.
+- `/odin:check` tells each error with its file, its line and the tool's own fix, marked sure or only suggested (ODIN-1150). It changes no
+  file. It leaves out a check of types that your change cannot reach, and names it; `--all` runs it, and a pipeline always does.
+- `/odin:check` names a package that has settings for its types and nothing that checks them (ODIN-1154).
+- `/odin:speed` compares your project's TypeScript checker with a native one you already have: both times, and every error only one of
+  them tells (ODIN-1150). It installs nothing, and your project's own checker still decides before a merge.
+- In a pipeline, `/odin:check` also runs a few tests that were not picked, 10 unless `odin-tests.json` says another `sample` (0 turns it
+  off), so ODIN hears of what it missed (ODIN-1150).
+- With `"reads": true` in `odin-tests.json`, your computer keeps which files a test of Node's own test tool read: names and prints, never
+  what stands in them, and nothing of it is sent (ODIN-1150). A test is left out by it only where ODIN says that it passed on this very code
+  and uses nothing but files, and every file it read is as it was.
+- `/odin:tests` picks tests of Python one by one (ODIN-1151): pytest and unittest, with fixtures, `conftest.py`, plugins, packages that hand
+  names on, patches by text, and programs a test starts. Until now a changed Python file counted for its whole package. Where the code does
+  not say what a test uses, the test is always picked. A Python test that passed still runs again each time.
+- ODIN hears which definitions use nothing outside the code but files, by name (ODIN-1150). Python's are not among them yet.
+
 ## 0.7.47 (2026-12-31)
 
 - `/odin:tests` names the tests your change can reach, and why (ODIN-1137, ODIN-1138, ODIN-1139). It learns from each run what it had not

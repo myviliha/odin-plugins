@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { argv } from "./check.mjs";
-import { findings, measure, parseArgs, run, told } from "./doctor.mjs";
+import { compare, findings, measure, onMachine, parseArgs, run, told } from "./doctor.mjs";
 
 const found = (files) => findings({ paths: Object.keys(files), text: (p) => files[p] });
 const ids = (files) => found(files).map((f) => f.id);
@@ -48,6 +48,54 @@ test("a check that keeps what it knows is timed without that, and writes nothing
   const skip = (compilerOptions) => found({ "package.json": "{}", "tsconfig.json": JSON.stringify({ compilerOptions }) }).find((f) => f.id === "ts-skip-lib");
   assert.deepEqual([skip({ incremental: true }).before, skip({ incremental: true }).after], ["npx tsc --noEmit --incremental false", "npx tsc --noEmit --incremental false --skipLibCheck"]);
   assert.equal(skip({ composite: true }), undefined);
+});
+
+const MINE = { tsc: { script: "/tools/typescript/bin/tsc", version: "7.1.0" }, ftl: "/tools/ftl-ts" };
+const natives = (files, native) => findings({ paths: Object.keys(files).filter((p) => !p.startsWith("node_modules/")), text: (p) => files[p] ?? "", native }).filter((f) => f.compare).map((f) => [f.id, f.after]);
+test("a native checker is offered only for a project on TypeScript 6 or older, and only one that is there already (ODIN-1150)", () => {
+  const on = (version, more = {}) => ({ "package.json": JSON.stringify({ devDependencies: { typescript: version, ts7: "npm:typescript@7" } }), "tsconfig.json": "{}", ...more });
+  assert.deepEqual(natives(on("^5.4.0"), {}), [], "none is on this machine, and none is installed");
+  assert.deepEqual(natives(on("^5.4.0"), MINE), [["ts-native", "node /tools/typescript/bin/tsc --noEmit"], ["ts-native-ftl", "npx ftl-ts --noEmit"]]);
+  assert.deepEqual(natives(on("~6.0.0", { "node_modules/ts7/package.json": '{"name":"typescript","version":"7.0.2"}' }), {}), [["ts-native", "node node_modules/ts7/bin/tsc --noEmit"]]);
+  assert.deepEqual(natives(on("5.9.0", { "node_modules/@typescript/native-preview/package.json": '{"name":"@typescript/native-preview","version":"7.0.0-dev.1"}' }), {}), [["ts-native", "npx tsgo --noEmit"]]);
+  for (const version of ["^7.0.0", "latest", "*"]) assert.deepEqual(natives(on(version), MINE), [], version);
+  assert.deepEqual(natives(on("^5.0.0", { "node_modules/typescript/package.json": '{"name":"typescript","version":"7.0.0"}' }), MINE), [], "what is installed counts, not what was asked for");
+  assert.deepEqual(natives(on("^5.0.0", { "tsconfig.json": '{"files":[],"references":[{"path":"./a"}]}' }), MINE), [], "one that looks at nothing");
+  for (const [, line] of natives(on("^5.0.0"), MINE)) assert.ok(argv(line).args.length > 1);
+});
+
+test("a native checker on this machine is found by its files; none is started", { skip: process.platform === "win32" }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), "odin-path-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const put = (name, version) => {
+    mkdirSync(join(root, name, "typescript/bin"), { recursive: true });
+    writeFileSync(join(root, name, "typescript/package.json"), JSON.stringify({ name: "typescript", version }));
+    writeFileSync(join(root, name, "typescript/bin/tsc"), "exit 1\n");
+    chmodSync(join(root, name, "typescript/bin/tsc"), 0o755);
+    return join(root, name, "typescript/bin");
+  };
+  const [old, seven] = [put("old", "5.9.0"), put("new", "7.0.1")];
+  assert.deepEqual(onMachine({ PATH: old }), { tsc: null, ftl: null });
+  assert.equal(onMachine({ PATH: `${old}:relative:${seven}` }).tsc.version, "7.0.1");
+  assert.deepEqual(onMachine({}), { tsc: null, ftl: null });
+});
+
+test("both checkers are timed and every error only one has is told; the project's own goes on deciding (ODIN-1150)", async () => {
+  const own = "a.ts(1,1): error TS1: one\nb.ts(2,1): error TS2: two\n";
+  const native = "a.ts(1,1): error TS1: worded otherwise\nerror TS5102: Option 'baseUrl' has been removed.\n";
+  const finding = { id: "ts-native", compare: true, dir: "web", before: "(cd web && npx tsc --noEmit)", after: "(cd web && npx tsgo --noEmit)" };
+  const time = (said) => async (line, repo, env, heard) => (Object.assign(heard, said(line)), line === finding.after ? 100 : 900);
+  const r = await compare("/repo", finding, { rounds: 3, env: {}, time: time((line) => ({ code: 2, text: line === finding.after ? native : own })) });
+  assert.deepEqual([r.before_ms, r.after_ms, r.faster, r.errors.shared], [900, 100, true, 1]);
+  assert.deepEqual([r.errors.only_own.map((e) => `${e.file}:${e.line} ${e.rule}`), r.errors.only_native.map((e) => e.rule)], [["web/b.ts:2 TS2"], ["TS5102"]]);
+  const text = told({ finding, ...r });
+  assert.match(text, /0\.9 s with the project's own checker, 0\.1 s with the native one/);
+  assert.match(text, /They share 1 errors and differ in 2\./);
+  assert.match(text, /web\/b\.ts:2: two \(TS2\)/);
+  assert.match(text, /own checker still decides before a merge\. Nothing was installed or changed\./);
+  // One that could not finish, or takes too long, is not compared: no error of its is no proof.
+  assert.match((await compare("/repo", finding, { env: {}, time: time((line) => ({ code: line === finding.after ? 70 : 0, text: "" })) })).error, /could not finish \(it ended with 70\), so nothing was compared/);
+  assert.match((await compare("/repo", finding, { env: { VILIHA_SPEED_LIMIT: "5" }, time: time(() => ({ late: true })) })).error, /did not end within 5 seconds/);
 });
 
 test("stopped halfway, the tool it started and its folder are gone", async (t) => {

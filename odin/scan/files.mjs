@@ -29,7 +29,7 @@ export function classify(path) {
 }
 
 export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
-export const isTestPath = (p) => /(^|\/)(tests?|__tests__|spec|e2e|fixtures?)(\/|$)|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/.test(p);
+export const isTestPath = (p) => /(^|\/)(tests?|__tests__|spec|e2e|fixtures?)(\/|$)|\.(test|spec)\.[a-z]+$|(^|\/)(test_[^/]+|tests?)\.py$|_tests\.py$|_test\.(go|py|[cm]?[jt]sx?)$/.test(p);
 
 /** Repository folders at or under `root` (depth-limited; node_modules and dot folders skipped; a repository is not searched inside). */
 export function discoverRepos(root, depth = 3) {

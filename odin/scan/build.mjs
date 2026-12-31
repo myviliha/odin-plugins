@@ -3,6 +3,7 @@ import { basename, posix } from "node:path";
 import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
+import { isManifest } from "./languages.mjs";
 import { NAMES_MODULES } from "./modules.mjs";
 import { pipelineOf } from "./pipeline.mjs";
 import { resolveRepo } from "./resolve.mjs";
@@ -98,7 +99,7 @@ function addSymbols(listed, facts, items, idOf, stats) {
     }
   }
   const manifests = {};
-  for (const p of facts.keys()) if (p.endsWith("Cargo.toml") || NAMES_MODULES.test(p)) manifests[p] = facts.get(p).text;
+  for (const p of facts.keys()) if (p.endsWith("Cargo.toml") || NAMES_MODULES.test(p) || isManifest(p)) manifests[p] = facts.get(p).text;
   const { files: resolved, counts } = resolveRepo(files, { manifests, all: new Set(listed) });
   if (stats) Object.assign(stats, { links: counts });
   const link = (l) => ({ to: idOf(l.path), name: l.name, kind: l.kind, sure: l.sure, line: l.line });

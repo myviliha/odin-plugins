@@ -17,8 +17,9 @@ import { MAX_BYTES, scanRepo } from "./build.mjs";
 import { changeOf, fileOf, nameOf, topOf } from "./change.mjs";
 import { plainText } from "./files.mjs";
 import { commandsFor, endedOf, onMap } from "./runner.mjs";
+import { receipts } from "./reads.mjs";
 import { AWAY, jobOf, paused, sender } from "./send.mjs";
-import { stateOf } from "./state.mjs";
+import { stateOf, testSettings } from "./state.mjs";
 
 export function parseArgs(argv) {
   const o = { json: false, all: false };
@@ -59,7 +60,10 @@ export const scanned = (repo, name) => {
 };
 const refused = (r) => ({ error: r.status ? (r.body?.error?.message ?? r.body?.error ?? r.body?.message ?? `the server answered ${r.status}`) : AWAY });
 
-/** Tell ODIN how a run of `pick` ended: names of tests as the map has them, never a title made while running. */
+/**
+ * Tell ODIN how a run of `pick` ended: names of tests as the map has them, never a title made while running. `sampled`: those it had left
+ * out that ran all the same (ODIN-1150).
+ */
 export async function report(opts, ended, { env = process.env, fetchImpl = fetch, auth = token(env) } = {}) {
   const repo = topOf(resolve(opts.root ?? process.cwd()));
   const send = sender(opts.project ?? env.VILIHA_PROJECT, opts.session, { env, fetchImpl, auth });
@@ -69,7 +73,7 @@ export async function report(opts, ended, { env = process.env, fetchImpl = fetch
   // One name can stand for many cases, and a file can fail whole: what failed with it did not pass.
   const bad = (t) => failed.some((f) => f.file === t.file && (!f.name || f.name === t.name));
   const passed = onMap(ended.passed, here, tests, { one: true }).filter((t) => t.name && !bad(t));
-  const ran = { pick: opts.pick, all: opts.all, failed, passed, state: stateOf(repo, scan)?.mark };
+  const ran = { pick: opts.pick, all: opts.all, failed, passed, state: stateOf(repo, scan)?.mark, ...(ended.sampled?.length ? { sampled: ended.sampled } : {}) };
   // What failed is what is learned from: a list of passed tests too long for one request is left out, and with it their receipts.
   const r = await send("POST", "/map/tests/run", size(ran) > MAX_BYTES ? { ...ran, passed: [] } : ran);
   return r.ok ? r.body : refused(r);
@@ -136,6 +140,12 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
   // one: where ODIN is not sure and takes a package or everything, that runs whole.
   const key = (t) => `${t.file}\0${t.name}`;
   const out = new Set(skip.map(key));
+  // `by_reads`: tests that use files and nothing else, each with a print of the code it reaches and whether it passed on that. Which files
+  // they read, this machine knows, where the project keeps that.
+  const { reads, reads_days: days } = testSettings(repo);
+  const read = reads && !jobOf(env) && Array.isArray(r.body.by_reads) ? receipts(repo, { env, days }) : null;
+  const same = read ? r.body.by_reads.filter((t) => t?.passed === true && typeof t.file === "string" && typeof t.name === "string" && !out.has(key(t)) && read.has(t)) : [];
+  for (const t of same) out.add(key(t));
   const kept = picked.filter((t) => !out.has(key(t)));
   // A map of another day can name a test of a file that is no more. Only a file and a name the scan found here are ever run, whatever an
   // answer names: of a file whose test is not known, all of it.
@@ -145,7 +155,7 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
   const tests = kept.filter((t) => own.has(t.file) && here.has(t.file)).map((t) => (names.has(key(t)) ? t : { ...t, name: "" }));
   const say = [r.body.say, ...(change.last ? ["Compared with the last commit only: after a push of several, name the commit before them with --base."] : [])].filter(Boolean).join(" ");
   // `files` also holds those whose links moved with the change; the person is told how many they changed.
-  return { base: change.base, changed: change.changed, ...r.body, ...(say ? { say } : {}), left_out: whole ? 0 : picked.length - kept.length, ...commandsFor(here, { tests, packages: packages.map((p) => p.path), whole }, all) };
+  return { base: change.base, changed: change.changed, ...r.body, ...(say ? { say } : {}), left_out: whole ? 0 : picked.length - kept.length, ...(!whole && same.length ? { read_the_same: same.length } : {}), ...commandsFor(here, { tests, packages: packages.map((p) => p.path), whole }, all) };
 }
 
 /** For a person: what to run first, and why; the whole list is in --json. */
@@ -154,6 +164,7 @@ export function told(r) {
   if (r.runs !== undefined) return [`${r.ran} tests ran, ${r.failed.length} failed, ${r.missed.length} of them not picked by ODIN.`, ...r.missed.map((m) => `  not picked: ${m.name || "a test the map does not know"} (${m.file})`), ...(r.not_judged?.length ? [r.why_not_judged, ...r.not_judged.map((m) => `  not judged: ${m.name || "a test the map does not know"} (${m.file})`)] : []), r.say].join("\n");
   const lines = [r.whole ? `Every test: ${r.why_whole ?? "ODIN cannot tell what this change reaches"}.` : `${r.counts?.picked ?? 0} of ${r.counts?.all ?? 0} tests can reach this change (${r.changed} files).`];
   if (r.receipts?.passed_already) lines.push(`${r.receipts.passed_already} of them passed already on this same code${r.left_out ? `, ${r.left_out} left out` : ""}.`);
+  if (r.read_the_same) lines.push(`${r.read_the_same} left out here: they passed on this same code, and every file they read is as it was.`);
   if (r.receipts?.unsteady?.length) lines.push(`Passed and failed on the same code, so they always run: ${r.receipts.unsteady.join(", ")}`);
   for (const p of r.packages ?? []) lines.push(`  whole package ${p.path || "."}: ${p.why}`);
   for (const t of (r.tests ?? []).slice(0, 20)) lines.push(`  ${t.name || "the whole file"} (${t.file}): ${t.why}`);

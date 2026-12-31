@@ -13,6 +13,8 @@ const REGEX_AFTER = new Set(["return", "typeof", "case", "in", "of", "delete", "
 
 /** Elements of JSX inside one another that are read as such. */
 const DEEPEST = 200;
+/** A text of Python with code in its braces is read as one up to this length; beyond it, as a plain text. */
+const LONGEST_CODED = 2000;
 
 /** A token as text that is another one when the code is. */
 export const saidBy = (t) => `${t.t}\u0000${t.v}${t.h ? `\u0000${t.h}` : ""}\u0001`;
@@ -49,6 +51,30 @@ export function tokens(text, lang) {
     if (k >= n) return false;
     push("str", text.slice(i + 1, k), i, k + 1);
     lines(i, k + 1);
+    i = k + 1;
+    return true;
+  };
+  /** Whether the text that begins at `i` has code in its braces: `f"…"` of Python. */
+  const coded = () => out.at(-1)?.end === i && /^(r?[ft]|[ft]r)$/i.test(out.at(-1).v);
+  /** Such a text, whose braces can hold its own quotes: `f"{cart["fee"]}"`. False when it does not close on its line. */
+  const braced = (q) => {
+    let deep = 0;
+    let k = i + 1;
+    const last = Math.min(n, i + LONGEST_CODED);
+    for (; k < last && text[k] !== "\n" && (deep || text[k] !== q); k++) {
+      if (text[k] === "\\") k += 1;
+      else if (text[k] === "{" && !deep && text[k + 1] === "{") k += 1;
+      else if (text[k] === "{") deep += 1;
+      else if (text[k] === "}" && deep) deep -= 1;
+      else if (text[k] === q) {
+        let end = k + 1;
+        while (end < last && text[end] !== q && text[end] !== "\n") end += 1;
+        if (text[end] !== q) return false;
+        k = end;
+      }
+    }
+    if (text[k] !== q) return false;
+    push("str", text.slice(i + 1, k), i, k + 1);
     i = k + 1;
     return true;
   };
@@ -252,7 +278,7 @@ export function tokens(text, lang) {
         push("str", text.slice(i + 3, k - 3), i, k);
         lines(i, k);
         i = k;
-      } else if (!quoted(c, false)) i += 1;
+      } else if (!(coded() && braced(c)) && !quoted(c, false)) i += 1;
       continue;
     }
     if (lang === "rust") {
@@ -394,7 +420,42 @@ export function tokens(text, lang) {
   return false;
   };
   code();
+  if (lang === "python") statements(out, text);
   return { tokens: out, comments };
+}
+
+/** Words that begin a statement with a block behind its colon. */
+const OPENS = new Set("def class if elif else for while with try except finally async match case".split(" "));
+/**
+ * Where lines and what stands in front of them mean something (Python, ODIN-1151): the first token of each statement gets `deep`, how many
+ * blocks it stands in, itself counted. It is part of what the token says, so a statement moved into a block is another one, and one written
+ * with other spaces is not.
+ */
+function statements(toks, text) {
+  const columns = [];
+  let brackets = 0;
+  let base = 0;
+  let block = false;
+  const head = (t, deep) => {
+    t.deep = deep;
+    t.h = `\n${deep}`;
+  };
+  toks.forEach((t, i) => {
+    const p = toks[i - 1];
+    const gap = text.slice(p?.end ?? 0, t.at);
+    if (!brackets && (!p || (gap.includes("\n") && p.v !== "\\"))) {
+      const before = text.slice(text.lastIndexOf("\n", t.at - 1) + 1, t.at);
+      const column = [...before].reduce((n, c) => (c === "\t" ? n + 8 - (n % 8) : n + 1), 0);
+      while (columns.length && columns.at(-1) > column) columns.pop();
+      if (columns.at(-1) !== column) columns.push(column);
+      base = columns.length;
+      block = t.t === "id" && OPENS.has(t.v);
+      head(t, base);
+    } else if (!brackets && p.t === "p" && p.v === ";") head(t, block ? base + 1 : base);
+    if (t.t !== "p") return;
+    if (/^[([{]$/.test(t.v)) brackets += 1;
+    else if (/^[)\]}]$/.test(t.v)) brackets = Math.max(0, brackets - 1);
+  });
 }
 
 const CLOSE = { "(": ")", "[": "]", "{": "}" };
