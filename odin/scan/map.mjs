@@ -14,11 +14,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { sessionHeader } from "../hooks/session.mjs";
 import { token } from "../hooks/stream.mjs";
 import { hashes, scanRoot, summary, toDeltas } from "./build.mjs";
 import { discoverRepos } from "./files.mjs";
 import { manifestsOf, repositoryOf } from "./parts.mjs";
+import { AWAY, paused, sender } from "./send.mjs";
 
 export function parseArgs(argv) {
   const o = { json: false, dry: false, depth: 3 };
@@ -32,8 +32,6 @@ export function parseArgs(argv) {
   o.depth = Number(o.depth) || 3;
   return o;
 }
-
-export const paused = (env = process.env) => env.VILIHA_RECORD === "off" || env.VILIHA_MAP === "off";
 
 export const cacheDir = (env = process.env) => env.VILIHA_MAP_DIR || join(homedir(), ".config", "viliha", "map");
 const cachePath = (root, env = process.env) => join(cacheDir(env), `${createHash("sha256").update(resolve(root)).digest("hex").slice(0, 32)}.json`);
@@ -84,16 +82,11 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
   if (opts.dry) return out;
   if (paused(env)) return { ...out, error: "ODIN recording is off for you: nothing was sent" };
   if (!auth) return { ...out, error: "not signed in: no ODIN token" };
-  const api = (env.VILIHA_API ?? "https://api.viliha.com").replace(/\/+$/, "");
+  const send = sender(project, opts.session, { env, fetchImpl, auth });
   for (const d of deltas) {
-    let res;
-    try {
-      res = await fetchImpl(`${api}/v1/projects/${encodeURIComponent(project)}/map/delta`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...sessionHeader(opts.session) }, body: JSON.stringify(d), signal: AbortSignal.timeout(60000) });
-    } catch {
-      return { ...out, error: "the ODIN server could not be reached" };
-    }
-    const body = await res.json().catch(() => ({}));
-    if (res.status < 200 || res.status >= 300) return { ...out, error: `the server answered ${res.status}`, reports: [...out.reports, body] };
+    const { status, ok, body } = await send("POST", "/map/delta", d);
+    if (!status) return { ...out, error: AWAY };
+    if (!ok) return { ...out, error: `the server answered ${status}`, reports: [...out.reports, body] };
     out.reports.push(body);
   }
   writeCache(root, project, hashes(scan), env);
@@ -103,12 +96,8 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
     const repository = (opts.repositoryOf ?? repositoryOf)(repo);
     const manifests = repository ? (opts.manifestsOf ?? manifestsOf)(repo) : [];
     if (!repository || !manifests.length) continue;
-    try {
-      const res = await fetchImpl(`${api}/v1/projects/${encodeURIComponent(project)}/parts`, { method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${auth}`, ...sessionHeader(opts.session) }, body: JSON.stringify({ repository, manifests }), signal: AbortSignal.timeout(60000) });
-      out.parts.push(await res.json().catch(() => ({ status: res.status })));
-    } catch {
-      out.parts.push({ repository, error: "the ODIN server could not be reached" });
-    }
+    const { status, body } = await send("PUT", "/parts", { repository, manifests });
+    out.parts.push(status ? body : { repository, error: AWAY });
   }
   return { ...out, sent: true };
 }

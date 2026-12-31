@@ -11,7 +11,7 @@ export const MAX_BYTES = 1_000_000;
 /** A source file may be larger and still be read: a long test file holds many of the tests the map is for (ODIN-1041). */
 export const MAX_CODE_BYTES = 4_000_000;
 
-const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
+const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
 const CONFIG = new Set([".json", ".yaml", ".yml", ".toml", ".env", ".ini", ".cfg"]);
 const DOC = new Set([".md", ".mdx", ".rst", ".txt"]);
 const LOCKS = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "poetry.lock", "composer.lock", "Gemfile.lock", "go.sum", "bun.lockb"]);
@@ -49,13 +49,38 @@ export function discoverRepos(root, depth = 3) {
   return out;
 }
 
+/**
+ * Tells whether a path is reached through a folder that is a link. What stands behind one can be outside the repository, and git, which
+ * still names the files that stood there before, does not hold it.
+ */
+export function behindLink(repo) {
+  const known = new Map([["", false]]);
+  const link = (dir) => {
+    if (!known.has(dir)) known.set(dir, link(dir.slice(0, Math.max(0, dir.lastIndexOf("/")))) || Boolean(lstatSync(join(repo, dir), { throwIfNoEntry: false })?.isSymbolicLink()));
+    return known.get(dir);
+  };
+  return (path) => link(path.slice(0, Math.max(0, path.lastIndexOf("/"))));
+}
+
 /** The repository's files (tracked and untracked, ignores honoured), as sorted forward-slash paths. Empty when git fails. */
 export function listFiles(repo, run = execFileSync) {
   try {
+    const linked = behindLink(repo);
     const raw = run("git", ["-C", repo, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], timeout: 30000 });
-    return [...new Set(raw.split("\0").filter((p) => p && !/(^|\/)(node_modules|\.odin|\.next)\//.test(p)))].sort();
+    return [...new Set(raw.split("\0").filter((p) => p && !/(^|\/)(node_modules|\.odin|\.next)\//.test(p) && !linked(p)))].sort();
   } catch {
     return [];
+  }
+}
+
+/** The text of a manifest or a settings file, "" where there is none: a link, a device and a file too long to be one are not read. */
+export function plainText(repo, path) {
+  try {
+    const abs = join(repo, path);
+    const st = lstatSync(abs);
+    return st.isFile() && st.size <= MAX_CODE_BYTES ? readFileSync(abs, "utf8") : "";
+  } catch {
+    return "";
   }
 }
 
