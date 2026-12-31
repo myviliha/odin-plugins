@@ -60,7 +60,13 @@ test("another session's line is never shown, nor the same words from anywhere el
 });
 
 const answer = (line) => ({ ok: true, status: 200, json: async () => ({ line }) });
-const never = (_url, { signal }) => new Promise((_, no) => signal.addEventListener("abort", () => no(new Error("timeout"))));
+// A server that never answers holds its connection open, which keeps the process alive; AbortSignal.timeout's own timer does
+// not (it is unref'd), so on Node 22 the test runner saw an empty event loop and cancelled the test (ODIN-1155).
+const never = (_url, { signal }) =>
+  new Promise((_, no) => {
+    const open = setInterval(() => {}, 1000);
+    signal.addEventListener("abort", () => (clearInterval(open), no(new Error("timeout"))));
+  });
 const ask = (fetchImpl, more = {}) => readContext({ api: "https://odin.test", auth: "t", offset: "+07:00", ms: 200, again: 20, fetchImpl, ...more });
 
 test("a slow first ask is followed by a second, and the first answer wins", async () => {
