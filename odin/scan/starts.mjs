@@ -752,7 +752,7 @@ export function startsOf({ t, to, is, id, v, skip }, r, starts) {
       if (!works && !told(...args[0])) cut();
       continue;
     }
-    const settings = bun && is(args[0][0], "{") ? args[0] : null; // `Bun.spawn({ cmd: […], cwd })`
+    const settings = bun && is(args[0][0], "{") ? args[0] : null; // the form with one object, whose `cmd` holds the words
     const folder = folderOf(args.slice(settings ? 0 : 1).filter(([a]) => !is(a, "[")));
     if (folder) for (const [n, [a, b]] of args.entries()) if (n === 0 || is(a, "[")) for (let k = a; k < b; k++) inside.set(k, folder);
     if (LINE.test(own)) line(args[0], folder);
