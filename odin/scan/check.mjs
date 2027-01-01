@@ -466,6 +466,8 @@ export function wrong(text) {
 }
 
 const key = (t) => `${t.file}\0${t.name}`;
+/** The tests `go test -run '^(TestA|TestB)$'` asks for; none for a pattern of a person's own. */
+const goNames = (pattern = "") => pattern.match(/^\^\(?([\p{L}\p{N}_|]+)\)?\$$/u)?.[1].split("|") ?? [];
 
 /** Run command lines and read how their tests ended. One that failed and names no failed test, or that ran none, did not finish. */
 async function tried(lines, ctx) {
@@ -479,8 +481,10 @@ async function tried(lines, ctx) {
     const written = existsSync(results) ? readFileSync(results, "utf8") : null;
     rmSync(results, { force: true });
     const found = endedOf(written === null ? r.text : `${r.text}\n${written}`, ctx.here, ctx.tests, { out: written ?? r.out, dir: argv(line).dir });
-    // Go is asked for all of its packages, and one of them may have no test.
-    const none = found && !found.ran && !found.failed.length && argv(line).args[0] !== "go";
+    // Go can be asked for all of its packages (`./...`), and none of them may have a test. Asked for one, it has to
+    // begin some: that a Go test skips itself, for want of a database, is usual, and would fail the check each time.
+    const go = argv(line).args[0] === "go" && (found?.said.size || argv(line).args.some((a) => a.endsWith("...")));
+    const none = found && !found.ran && !found.failed.length && !go;
     // Where the output names its files, one that was asked for and is not among them did not run.
     const { dir, args } = argv(line);
     const left = found?.files && args.slice(1).map((a) => join(dir, a).replaceAll("\\", "/")).some((p) => ctx.tests.some((t) => t.file === p) && !found.files.includes(p));
@@ -491,7 +495,7 @@ async function tried(lines, ctx) {
     if (found?.why) sum.why.push(...found.why);
     if (r.code !== 0 && (!found?.why || found.broken)) sum.text += `${r.text}\n`;
     if (!found) continue;
-    const names = args[0] === "cargo" && args.includes("--") ? args.slice(args.indexOf("--") + 1) : [];
+    const names = args[0] === "cargo" && args.includes("--") ? args.slice(args.indexOf("--") + 1) : args[0] === "go" && args.includes("-run") ? goNames(args[args.indexOf("-run") + 1]) : [];
     sum.unseen.push(...names.filter((n) => !found.said.has(n)));
     sum.ran += found.ran;
     sum.failed.push(...found.failed);
@@ -577,8 +581,6 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
   ctx.tests = tests;
   const settings = testSettings(repo);
   if (settings.reads && !jobOf(env)) ctx.kept = receipts(repo, { env, days: settings.reads_days });
-  // Go keeps its own receipts and is not read by the scanner: all of its tests are asked for, and it runs those that changed.
-  const go = goModules(paths).map((d) => at(d, "go test ./..."));
   const last = join(dir, "failed.json");
   const keep = (failed) => writeFileSync(last, JSON.stringify(onMap(failed, here, tests).slice(0, 500)), { mode: 0o600 });
   const known = new Set(tests.map(key));
@@ -608,10 +610,10 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
   const choice = asked.error ? every : { commands: asked.commands ?? [], apart: asked.apart ?? [], unknown: asked.unknown ?? [] };
   const all = opts.all || Boolean(asked.error) || Boolean(asked.whole);
   const { unknown, apart } = all ? every : choice;
-  let r = await tried([...choice.commands, ...go], ctx);
+  let r = await tried(choice.commands, ctx);
   const rest = opts.all && !asked.error && !asked.whole;
   const stopped = rest && (r.failed.length || r.broken.length);
-  if (rest && !stopped) r = await tried([...every.commands, ...go], ctx);
+  if (rest && !stopped) r = await tried(every.commands, ctx);
   // One left out, for a browser or for want of a tool, may be the one that would have failed.
   const complete = all && !r.broken.length && !every.unknown.length && !every.apart.length && (!opts.all || !r.failed.length || Boolean(asked.whole));
   // In a pipeline some of the tests that were left out run all the same: one that fails was missed, and is picked from then on.

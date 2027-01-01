@@ -11,6 +11,9 @@ export const MAX_BYTES = 1_000_000;
 /** A source file may be larger and still be read: a long test file holds many of the tests the map is for (ODIN-1041). */
 export const MAX_CODE_BYTES = 4_000_000;
 
+/** What makes a folder a package, as ODIN's server sees it: a file that is no code counts for the nearest one above it. */
+export const PACKAGE = /(^|\/)(Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile)$/;
+
 const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
 const CONFIG = new Set([".json", ".yaml", ".yml", ".toml", ".env", ".ini", ".cfg"]);
 const DOC = new Set([".md", ".mdx", ".rst", ".txt"]);

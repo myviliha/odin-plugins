@@ -12,9 +12,10 @@
  * - `change`: how two states of a file are compared: `mark`, `comment`, `importEnd(tokens, i)`, `names(import)`, `loads`, `wholeLines`
  * - `unfollowed`: why none of its tests gets a receipt (state.mjs): what its code uses outside itself is not read
  */
+import { go } from "./go.mjs";
 import { python } from "./python.mjs";
 
-export const LANGUAGES = { python };
+export const LANGUAGES = { python, go };
 
 /** The language of a path in this table, or undefined. */
 export const languageOf = (path) => Object.keys(LANGUAGES).find((l) => LANGUAGES[l].owns(path));

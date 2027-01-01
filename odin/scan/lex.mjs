@@ -19,7 +19,13 @@ const LONGEST_CODED = 2000;
 /** A token as text that is another one when the code is. */
 export const saidBy = (t) => `${t.t}\u0000${t.v}${t.h ? `\u0000${t.h}` : ""}\u0001`;
 
-/** @param {string} lang "js", "rust" or "python" */
+/** Comments that a tool of Go obeys, and a file that takes in C: there the comments are C. */
+const GO_OBEYS = /\/\/(?:go:\w|export \w|extern \w|line \S)|\/\/[ \t]*\+build\s/y;
+/** What an example has to print, with the lines that follow: `go test` compares it. */
+const GO_OUTPUT = /\/\/[ \t]*(?:unordered )?output:[^\n]*(?:\n[ \t]*\/\/[^\n]*)*|\/\*\s*(?:unordered )?output:/iy;
+const TAKES_C = /^[ \t]*(?:import[ \t]+)?"C"/m;
+
+/** @param {string} lang "js", "rust", "python" or "go" */
 export function tokens(text, lang) {
   const out = [];
   const comments = [];
@@ -41,14 +47,16 @@ export function tokens(text, lang) {
     i = to;
   };
   /** A quoted string from `i` that must close on its own line unless `multi`; false when it does not close. */
+  const unclosed = {}; // how far no text of this kind closes: each quote in between was looked at once, and is not again
   const quoted = (q, multi) => {
+    const kind = `${q}${multi}`;
+    if (i < unclosed[kind]) return false;
     let k = i + 1;
-    while (k < n && text[k] !== q) {
-      if (text[k] === "\\") k += 1;
-      else if (text[k] === "\n" && !multi) return false;
-      k += 1;
+    while (k < n && text[k] !== q && (multi || text[k] !== "\n")) k += text[k] === "\\" ? 2 : 1;
+    if (k >= n || text[k] !== q) {
+      unclosed[kind] = k;
+      return false;
     }
-    if (k >= n) return false;
     push("str", text.slice(i + 1, k), i, k + 1);
     lines(i, k + 1);
     i = k + 1;
@@ -236,6 +244,39 @@ export function tokens(text, lang) {
     plain.add(i);
     return false;
   };
+  /**
+   * What Go alone writes from `i`, when that is what stands there: its three kinds of text, and the comments its tools obey (`//go:build`,
+   * the C in front of `import "C"`), which are code and not said to nobody.
+   */
+  const takesC = lang === "go" && TAKES_C.test(text);
+  const goText = (c) => {
+    const put = (v, end, h) => {
+      push("str", v, i, end, h);
+      lines(i, end);
+      i = end;
+      return true;
+    };
+    if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
+      const [close, long] = text[i + 1] === "*" ? [text.indexOf("*/", i + 2), 2] : [text.indexOf("\n", i), 0];
+      const end = close < 0 ? n : close + long;
+      GO_OBEYS.lastIndex = GO_OUTPUT.lastIndex = i;
+      const prints = text.match(GO_OUTPUT)?.[0];
+      if (prints) return put(text.slice(i, long ? end : i + prints.length).replace(/[ \t\r]*\n[ \t]*/g, "\n").trimEnd(), long ? end : i + prints.length, "directive");
+      return (takesC || GO_OBEYS.test(text)) && put(text.slice(i, end).trimEnd(), end, "directive");
+    }
+    if (c === "`") {
+      const close = text.indexOf("`", i + 1);
+      const end = close < 0 ? n : close + 1;
+      return put(text.slice(i + 1, close < 0 ? n : close), end);
+    }
+    if (c === '"') return quoted(c, false);
+    if (c !== "'") return false;
+    const from = i;
+    if (!quoted(c, false)) return false;
+    const rune = out.at(-1);
+    [rune.v, rune.h] = ["", text.slice(from, i)];
+    return true;
+  };
   /** Code up to the end, or to the bracket that closes the depth `base`. */
   const code = (base) => {
   while (i < n) {
@@ -245,10 +286,11 @@ export function tokens(text, lang) {
       i += 1;
       continue;
     }
-    if (c === " " || c === "\t" || c === "\r") {
+    if (c === " " || c === "\t" || c === "\r" || (c === "\uFEFF" && !i)) {
       i += 1;
       continue;
     }
+    if (lang === "go" && goText(c)) continue;
     if (lang === "python" ? c === "#" : c === "/" && text[i + 1] === "/") {
       const to = text.indexOf("\n", i);
       comment(i, to < 0 ? n : to);
@@ -375,7 +417,7 @@ export function tokens(text, lang) {
     if (id) {
       // `return` at the end of its line gives nothing back, whatever stands on the next one.
       ENDS.lastIndex = i + id[0].length;
-      push("id", id[0], i, i + id[0].length, lang === "js" && /^(return|throw|break|continue|yield)$/.test(id[0]) && ENDS.test(text) ? "ends" : undefined);
+      push("id", id[0], i, i + id[0].length, (lang === "js" || lang === "go") && /^(return|throw|break|continue|yield)$/.test(id[0]) && ENDS.test(text) ? "ends" : undefined);
       i += id[0].length;
       continue;
     }
