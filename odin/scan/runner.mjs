@@ -182,9 +182,67 @@ export const RUNNERS = [
     whole: wholeOf("pytest"),
     failed: pytestFailed,
   },
-  // The scanner reads no Go: its tests are not picked, and only a run's output is read.
-  { id: "go", dir: () => undefined, failed: goFailed },
+  {
+    // One run for each package: a name of one would ask for a test of another, too.
+    id: "go",
+    dir: (repo, path) => (path.endsWith("_test.go") ? packageOf(path, "go.mod", repo.has) : undefined),
+    commands: (dir, tests, repo) =>
+      [...by(tests, (t) => `${goTags(repo.text(t.file))} ${posix.dirname(under(dir, t.file))}`)].map(([, of]) => {
+        const [names, at] = [[...new Set(of.map((t) => t.name))], posix.dirname(under(dir, of[0].file))];
+        const run = names.length <= MAX_NAMES && names.every((n) => /^[\p{L}\p{N}_]+$/u.test(n)) ? ` -run ${quote(names.length > 1 ? `^(${names.join("|")})$` : `^${names[0]}$`)}` : "";
+        return inDir(dir, `go test${goTags(repo.text(of[0].file))} ${quote(at === "." ? "." : `./${at}`)}${run}`);
+      }),
+    // Tests that ask for a tag are left out of a plain run.
+    whole: (dir, tests, repo) => [...new Set(["", ...tests.map((t) => goTags(repo.text(t.file)))])].map((tags) => inDir(dir, `go test${tags} ./...`)),
+    failed: goFailed,
+  },
 ];
+const GO_KNOWS = /^(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|wasip1|windows|unix|386|amd64|arm|arm64|loong64|mips\w*|ppc64\w*|riscv64|s390x|wasm|cgo|gc|gccgo|race|msan|asan|ignore|go1\.\d+)$/;
+/** What holds on this machine without being asked for. */
+const GO_HERE = new Set(["cgo", "gc", { win32: "windows" }[process.platform] ?? process.platform, { x64: "amd64", ia32: "386" }[process.arch] ?? process.arch, ...(process.platform === "win32" ? [] : ["unix"])]);
+const goHolds = (w) => GO_HERE.has(w) || w.startsWith("go1.");
+/** More words of its own than this are not tried in every combination. */
+const MOST_TAGS = 8;
+
+/** Whether `a && (b || !c)` holds where `is(word)` says which words do. */
+function goBuilt(words, is) {
+  let i = 0;
+  const one = () => {
+    const w = words[i++];
+    if (w === "!") return !one();
+    if (w !== "(") return w !== undefined && is(w);
+    const inner = any();
+    if (words[i] === ")") i += 1;
+    return inner;
+  };
+  const both = () => {
+    let holds = one();
+    while (words[i] === "&&" && ++i) holds = one() && holds;
+    return holds;
+  };
+  const any = () => {
+    let holds = both();
+    while (words[i] === "||" && ++i) holds = both() || holds;
+    return holds;
+  };
+  return any();
+}
+
+/**
+ * The fewest words a Go file has to be asked with to be built here (`//go:build integration || e2e`), as an argument. Where none will do, as
+ * on another system, all of them: its tests are then told as not built, and never as passed.
+ */
+function goTags(text) {
+  const head = text.slice(0, 4000);
+  // The older form: a line with a word for each way, and `,` for both.
+  const older = () => [...head.matchAll(/^\/\/[ \t]*\+build[ \t]+([^\n]+)$/gm)].map(([, l]) => `(${l.trim().split(/\s+/).map((w) => `(${w.replaceAll(",", " && ")})`).join(" || ")})`).join(" && ");
+  const says = head.match(/^\/\/go:build[ \t]+([^\n]+)$/m)?.[1] ?? older();
+  const words = says.match(/\|\||&&|[!()]|[^\s!()&|]+/g) ?? [];
+  const own = [...new Set(words.filter((w) => /^[\w.]+$/.test(w) && !GO_KNOWS.test(w)))].slice(0, MOST_TAGS);
+  const sets = Array.from({ length: 2 ** own.length }, (_, n) => own.filter((_, k) => n & (1 << k))).sort((a, b) => a.length - b.length);
+  const tags = !words.length ? [] : (sets.find((set) => goBuilt(words, (w) => set.includes(w) || goHolds(w))) ?? own);
+  return tags.length ? ` -tags ${tags.join(",")}` : "";
+}
 
 /**
  * What is added to a command so that `endedOf` can read its output, and every test runs though one failed; third: what sends the results to
@@ -395,8 +453,18 @@ function pytestFailed(raw, repo, tests, _out, dir) {
   return { ran: n("passed") + n("failed"), failed, passed: passed.filter((t) => t.file), ...(lost ? { broken: true } : {}) };
 }
 
-/** `go test -json`: one event a line. A package that failed without a failed test did not build. */
-function goFailed(raw) {
+/** The name of the package a Go file is in: its module's, and the folder there. */
+function goPackage(repo, path) {
+  const dir = packageOf(path, "go.mod", repo.has) ?? "";
+  const name = repo.text(fileIn(dir, "go.mod")).match(/^\s*module\s+"?([^\s"]+)/m)?.[1] ?? "";
+  return posix.join(name, posix.dirname(under(dir, path)));
+}
+
+/**
+ * `go test -json`: one event a line. A package that failed without a failed test did not build, and a test or a package that began and has no
+ * end was stopped. A case that failed (`TestA/large`) fails its test; one that passed says nothing of the others.
+ */
+function goFailed(raw, repo, tests = []) {
   const events = raw.split("\n").flatMap((l) => {
     if (!l.startsWith("{")) return [];
     try {
@@ -407,10 +475,28 @@ function goFailed(raw) {
     }
   });
   if (!events.length) return null;
-  const of = (action) => events.filter((e) => e.Action === action && e.Test).map((e) => ({ file: e.Package, name: e.Test }));
-  const [failed, passed] = [of("fail"), of("pass")];
-  const broken = events.some((e) => e.Action === "fail" && !e.Test && !failed.some((f) => f.file === e.Package));
-  return { ran: failed.length + passed.length, failed, passed, ...(broken ? { broken: true } : {}) };
+  // A package and its outside tests can each have a test by one name: what is said of it is said of both.
+  const files = by(tests.filter((t) => t.file.endsWith("_test.go")), (t) => `${goPackage(repo, t.file)} ${t.name}`);
+  const of = (action, which) =>
+    events.filter((e) => e.Action === action && e.Test && which(e.Test)).flatMap((e) => {
+      const name = e.Test.split("/")[0];
+      return [...new Set((files.get(`${e.Package} ${name}`) ?? [{ file: e.Package }]).map((t) => t.file))].map((file) => ({ file, name }));
+    });
+  const [failed, passed] = [of("fail", () => true), of("pass", (name) => !name.includes("/"))];
+  const ended = new Map(); // a package, or a test in it -> whether its end was told
+  for (const e of events) {
+    const key = `${e.Package} ${e.Test ?? ""}`;
+    if (/^(pass|fail|skip)$/.test(e.Action)) ended.set(key, true);
+    else if (/^(start|run)$/.test(e.Action)) ended.set(key, false);
+  }
+  const told = new Set(events.filter((e) => e.Action === "fail" && e.Test).map((e) => e.Package));
+  const broken =
+    [...ended.values()].includes(false) ||
+    events.some((e) => e.Action === "build-fail" || (e.Action === "fail" && !e.Test && !told.has(e.Package))) ||
+    // Some versions say this beside the events.
+    /^FAIL\s.*\[(build|setup) failed\]/m.test(raw);
+  const said = new Set(events.filter((e) => e.Test && e.Action !== "output").map((e) => e.Test.split("/")[0]));
+  return { ran: failed.length + passed.length, failed, passed, said, ...(broken ? { broken: true } : {}) };
 }
 
 /** Whether a test's name on the map can be this title when it runs: `has ${x}` and `adds %i` stand for many, and a long one was cut. */

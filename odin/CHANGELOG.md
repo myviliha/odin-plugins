@@ -1,5 +1,17 @@
 # ODIN plugin changelog
 
+## 0.7.49 (2027-01-01)
+
+- `/odin:tests` picks tests of Go one by one (ODIN-1151): tests, examples and fuzz tests, through packages, modules, `replace`, methods that
+  an interface runs, `init`, `TestMain`, and files of any language put into the program. Until now a changed Go file counted for its whole
+  package. Each package's tests run in one go, with the fewest build tags that build them on this machine. Where the code does not say what
+  a test uses, such as a program whose name is worked out or code a tool has yet to make, the test is always picked. ODIN asks for every
+  picked Go test each time, also one that passed; Go itself may answer from its own cache.
+- `/odin:check` runs the picked Go tests, where it ran all of them each time. It names a picked one that
+  never ran, and does not take a run that was cut off or did not build for one that passed (ODIN-1151).
+- `/odin:map` sends the functions, methods, types and tests of Go files, as it does for the other languages (ODIN-1151): names, lines, a
+  hash, doc comments and links, never the code.
+
 ## 0.7.48 (2026-12-31)
 
 - `/odin:tests` finds more of what a test uses, or always picks the test (ODIN-1154): a built program whose source has another name, setup

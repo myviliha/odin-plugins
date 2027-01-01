@@ -149,7 +149,7 @@ test("a command is started by its own argument list, and only a known tool is", 
 
 test("go test -json is read, and a package that did not build is told", () => {
   const e = (Action, Test) => JSON.stringify({ Action, Package: "acme/pay", Test });
-  assert.deepEqual(endedOf([e("pass", "TestA"), e("fail", "TestB"), e("fail")].join("\n"), {}, []), { ran: 2, failed: [{ file: "acme/pay", name: "TestB" }], passed: [{ file: "acme/pay", name: "TestA" }] });
+  assert.deepEqual(endedOf([e("pass", "TestA"), e("fail", "TestB"), e("fail")].join("\n"), {}, []), { ran: 2, failed: [{ file: "acme/pay", name: "TestB" }], passed: [{ file: "acme/pay", name: "TestA" }], said: new Set(["TestA", "TestB"]) });
   assert.equal(endedOf(e("fail"), {}, []).broken, true);
 });
 
@@ -294,6 +294,26 @@ test("a tool that writes its results to a file is read from there, says why, and
   write(root, { "pay.mjs": "export const charge = (n) => n + n;\n" });
   r = await go(odin(pick));
   assert.deepEqual([r.ok, r.ran, r.wrong], [true, 1, undefined], JSON.stringify(r));
+});
+
+test("a picked test of Go that never ran is named, and a run of none is not called good (ODIN-1151)", { skip: process.platform === "win32" }, async (t) => {
+  const { NODE_TEST_CONTEXT: _, ...own } = process.env;
+  const kept = mkdtempSync(join(tmpdir(), "odin-kept-"));
+  t.after(() => rmSync(kept, { recursive: true, force: true }));
+  const one = (name) => `func ${name}(t *testing.T) { F() }\n`;
+  const root = work(t, { "go.mod": "module a\n", ".gitignore": "bin\n", "c/a.go": "package c\n\nfunc F() int { return 1 }\n", "c/a_test.go": `package c\n\nimport "testing"\n\n${one("TestA")}${one("TestB")}${one("TestC")}` }, { "c/a.go": "package c\n\nfunc F() int { return 2 }\n" });
+  const go = async (events) => {
+    write(root, { "bin/go": `#!/bin/sh\ncat <<'END'\n${events.map(([Action, Test]) => JSON.stringify({ Action, Package: "a/c", Test })).join("\n")}\nEND\n` });
+    chmodSync(join(root, "bin/go"), 0o755);
+    const r = await run({ what: "test", root, project: "shop", repo: "app" }, { env: { ...own, PATH: `${join(root, "bin")}:${process.env.PATH}`, VILIHA_FAST_LOOP_DIR: kept }, ...odin({ tests: ["TestA", "TestB"].map((name) => ({ file: "c/a_test.go", name, why: "it uses F" })) }).deps });
+    return [r.ok, r.ran, r.unseen, r.broken.length];
+  };
+  assert.deepEqual(await go([["run", "TestA"], ["pass", "TestA"], ["run", "TestB"], ["pass", "TestB"], ["pass"]]), [true, 2, undefined, 0]);
+  // Named, and no failure: the same as for a test of Rust that is not built here.
+  assert.deepEqual(await go([["run", "TestA"], ["pass", "TestA"], ["pass"]]), [true, 1, ["TestB"], 0]);
+  assert.deepEqual(await go([["run", "TestA"], ["skip", "TestA"], ["run", "TestB"], ["skip", "TestB"], ["pass"]]), [true, 0, undefined, 0], "they skip themselves");
+  assert.deepEqual(await go([["pass"]]), [false, 0, ["TestA", "TestB"], 1]);
+  assert.deepEqual(await go([["run", "TestA"], ["pass", "TestA"], ["run", "TestB"]]), [false, 1, undefined, 1]);
 });
 
 test("a started tool sees none of ODIN's sign-ins, and Windows starts npm through node", () => {

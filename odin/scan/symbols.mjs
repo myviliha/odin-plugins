@@ -94,7 +94,7 @@ function inside(t, to, lang, typed, s) {
     for (let i = s.from; i <= end; i = to.has(i) ? to.get(i) + 1 : i + 1) if (is(i, x)) return i;
     return -1;
   };
-  if (LANGUAGES[lang]) {
+  if (LANGUAGES[lang]?.change.wholeLines) {
     const colon = first(":");
     return colon < 0 ? null : [colon + 1, s.to];
   }
@@ -155,9 +155,15 @@ function reading(text, lang) {
     return i;
   };
   const decl = new Set();
+  /** Many names can be given in one text (a group of constants in Go): it is worked out once. */
+  let last = {};
+  const hashed = (from, end) => {
+    if (last.from !== from || last.end !== end) last = { from, end, hash: hashOf(t, from, end) };
+    return last.hash;
+  };
   /** A symbol from token `from` to token `end`; `name` sits at token `at` (-1 when it has none of its own). */
   const add = (kind, name, from, end, at, more = {}) => {
-    const s = { name, kind, line: t[more.lineAt ?? from].line, end: t[Math.min(end, t.length - 1)].line, hash: hashOf(t, from, end), from, to: end, ...more };
+    const s = { name, kind, line: t[more.lineAt ?? from].line, end: t[Math.min(end, t.length - 1)].line, hash: hashed(from, end), from, to: end, ...more };
     delete s.lineAt;
     if (at >= 0) decl.add(at);
     r.symbols.push(s);

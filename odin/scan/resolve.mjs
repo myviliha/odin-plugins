@@ -1393,6 +1393,7 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
         },
         spelled,
         all,
+        read: files,
       });
     }
     if (f.lang === "js" && f.symbols.some((s) => s.kind === "test")) {

@@ -41,7 +41,7 @@ const holder = (name) => [" > ", "::", "."].map((s) => name.lastIndexOf(s)).filt
 /** Whether a call the scanner could not tell can run this definition: `.save` what stands inside something, `@pay/src` in that folder. */
 function canMean(said, from, d) {
   const [name, folder] = said.split("@");
-  if (bare(name) !== bare(d.name) || from.endsWith(".rs") !== d.path.endsWith(".rs")) return false;
+  if (bare(name) !== bare(d.name) || [".rs", ".py", ".go"].some((x) => from.endsWith(x) !== d.path.endsWith(x))) return false;
   return (!/[.:]/.test(name) || d.kind === "method" || /::|\./.test(d.name)) && (!folder || d.path === folder || d.path.startsWith(`${folder}/`));
 }
 /** The tests a change reaches: whoever uses what changed, whoever may, and every definition that was not read whole. */
@@ -57,14 +57,15 @@ function picked({ scan, files }) {
     const d = def(path, s.name ?? "");
     d.kind ||= s.kind ?? "";
     d.maybe.push(...(s.maybe ?? []));
-    d.cut ||= Boolean(s.cut);
+    // The server's rule: calls that are counted as unknown and not named leave it not known in full.
+    d.cut ||= Boolean(s.cut) || (s.unknown > 0 && !s.maybe?.length);
     for (const [p, n] of links) def(p, n).users.add(d);
   };
   const onMap = (links) => (links ?? []).map((l) => [l.to.replace("code:app/", ""), l.name]);
   const sent = (links) => (links ?? []).map((l) => [l.path, l.name]);
   for (const i of scan.items) {
     if (!i.symbols) continue;
-    put(i.path, { maybe: i.maybe, cut: i.cut }, onMap(i.refs));
+    put(i.path, { maybe: i.maybe, cut: i.cut, unknown: i.unknown }, onMap(i.refs));
     for (const s of i.symbols) put(i.path, s, onMap(s.links));
   }
   for (const f of files) for (const s of [{ ...f, name: "", kind: "" }, ...f.symbols]) put(f.path, s, sent(s.links));
@@ -81,7 +82,7 @@ function picked({ scan, files }) {
   }
   const seen = new Set();
   const add = (d) => d && seen.add(d);
-  for (const f of files) for (const n of [...f.symbols.map((s) => s.name), ...(f.rest ? [""] : [])]) add(defs.get(`${f.path}\0${n}`));
+  for (const f of files) for (const n of [...f.symbols.map((s) => s.name), ...(f.rest || f.read === false ? [""] : [])]) add(defs.get(`${f.path}\0${n}`));
   if (seen.size) for (const d of defs.values()) if (d.cut) add(d);
   for (const d of seen) {
     d.users.forEach(add);
