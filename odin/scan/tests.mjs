@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { token } from "../hooks/stream.mjs";
 import { MAX_BYTES, scanRepo } from "./build.mjs";
 import { changeOf, fileOf, nameOf, topOf } from "./change.mjs";
-import { plainText } from "./files.mjs";
+import { PACKAGE, plainText } from "./files.mjs";
 import { commandsFor, endedOf, onMap } from "./runner.mjs";
 import { receipts } from "./reads.mjs";
 import { AWAY, jobOf, paused, sender } from "./send.mjs";
@@ -49,8 +49,6 @@ export function files(repo) {
   };
 }
 
-/** The files that make a folder a package, as the server knows them. */
-const MANIFEST = /(^|\/)(Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile)$/;
 const testsOf = (scan) => scan.items.flatMap((i) => (i.symbols ?? []).filter((s) => s.kind === "test").map((s) => ({ file: i.path, name: s.name })));
 const size = (v) => Buffer.byteLength(JSON.stringify(v));
 /** The repository's tests as the map names them. */
@@ -83,7 +81,7 @@ export async function report(opts, ended, { env = process.env, fetchImpl = fetch
 async function ask(send, change) {
   const items = change.scan.items.filter((i) => i.mark);
   // Where the packages are now: the map may be of a day before one of them.
-  const manifests = change.now.items.map((i) => i.path).filter((p) => p && MANIFEST.test(p));
+  const manifests = change.now.items.map((i) => i.path).filter((p) => p && PACKAGE.test(p));
   let question = { repo: change.name, files: change.files, marks: Object.fromEntries(items.map((i) => [i.path, i.mark])), ...(manifests.length <= 5000 ? { manifests } : {}) };
   // The state of the code goes along where it fits: without it no receipt is read or made.
   if (change.state && size(question) + size(change.state) < MAX_BYTES * 0.75) question = { ...question, now: change.state };
@@ -120,7 +118,7 @@ export async function run(opts, { env = process.env, fetchImpl = fetch, auth = t
     }
     const here = files(repo);
     const found = endedOf(text, here, scanned(repo, name).tests);
-    if (!found) return { error: "no test results were found in this output, so nothing was reported. ODIN reads cargo test, pytest, node --test --test-reporter=tap, and the JSON of vitest and jest" };
+    if (!found) return { error: "no test results were found in this output, so nothing was reported. ODIN reads cargo test, pytest, go test -json, node --test --test-reporter=tap, and the JSON of vitest and jest" };
     if (found.broken) return { error: "this run did not finish (something did not compile, or it was stopped), so nothing was reported" };
     const r = await report({ ...opts, project, pick: opts.ran }, found, { env, fetchImpl, auth });
     return r.error ? r : { ran: found.ran, failed: found.failed, ...r };

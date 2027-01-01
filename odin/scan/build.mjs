@@ -59,7 +59,7 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
       if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains", sure: "certain" });
     }
   }
-  addSymbols(listed, facts, items, idOf, stats);
+  addSymbols(listed, facts, items, idOf, stats, (p) => read(repo, p));
   for (const [p, f] of facts) {
     if (classify(p) !== "code" || isTestPath(p)) continue;
     const item = items.get(idOf(p));
@@ -88,7 +88,7 @@ const MAX_ITEM = 600 * 1024;
  * what its callers can notice; `cut` where not everything was sent; `mark` which version of all this it is. A file in another language keeps no `symbols`,
  * and the server says so. No text of the code goes with them: names, lines, a hash and the definition's own doc comment.
  */
-function addSymbols(listed, facts, items, idOf, stats) {
+function addSymbols(listed, facts, items, idOf, stats, textOf) {
   const files = new Map();
   for (const [p, f] of facts) {
     if (!langOf(p) || classify(p) !== "code") continue;
@@ -99,7 +99,9 @@ function addSymbols(listed, facts, items, idOf, stats) {
     }
   }
   const manifests = {};
-  for (const p of facts.keys()) if (p.endsWith("Cargo.toml") || NAMES_MODULES.test(p) || isManifest(p)) manifests[p] = facts.get(p).text;
+  for (const p of facts.keys()) if (p.endsWith("Cargo.toml") || NAMES_MODULES.test(p)) manifests[p] = facts.get(p).text;
+  // Settings the map itself does not hold count, too: `go.mod`.
+  for (const p of listed) if (isManifest(p)) manifests[p] = (facts.get(p) ?? textOf(p))?.text ?? "";
   const { files: resolved, counts } = resolveRepo(files, { manifests, all: new Set(listed) });
   if (stats) Object.assign(stats, { links: counts });
   const link = (l) => ({ to: idOf(l.path), name: l.name, kind: l.kind, sure: l.sure, line: l.line });
