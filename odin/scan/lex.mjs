@@ -260,7 +260,7 @@ export function tokens(text, lang) {
       const [close, long] = text[i + 1] === "*" ? [text.indexOf("*/", i + 2), 2] : [text.indexOf("\n", i), 0];
       const end = close < 0 ? n : close + long;
       GO_OBEYS.lastIndex = GO_OUTPUT.lastIndex = i;
-      const prints = GO_OUTPUT.exec(text)?.[0];
+      const prints = text.match(GO_OUTPUT)?.[0];
       if (prints) return put(text.slice(i, long ? end : i + prints.length).replace(/[ \t\r]*\n[ \t]*/g, "\n").trimEnd(), long ? end : i + prints.length, "directive");
       return (takesC || GO_OBEYS.test(text)) && put(text.slice(i, end).trimEnd(), end, "directive");
     }
