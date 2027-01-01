@@ -213,9 +213,11 @@ export function goLinks(files, { manifests = {}, all = new Set() }) {
 
     // ---- what no reference says
     const run = new Set();
+    const tied = new Set(); // one of those with one name leads there for all: whoever uses it uses each of them
+    const ties = (s) => s.go.with && s.go.with !== s.name && !tied.has(`${s.name} ${s.go.with}`) && tied.add(`${s.name} ${s.go.with}`);
     f.symbols.forEach((s, i) => {
       if (isType({ path, i })) for (const m of methodsOf({ path, i })) put(i, m, "uses", sym(m).line);
-      if (s.go.with && s.go.with !== s.name) for (const h of lookup(path, s.go.with)) if (h.path === path) put(i, h, "uses", s.line);
+      if (ties(s)) for (const h of lookup(path, s.go.with)) if (h.path === path) put(i, h, "uses", s.line);
       if (s.go.first && !run.has(s.name)) put(-1, { path, i }, "uses", s.line);
       if (s.go.first) run.add(s.name);
     });

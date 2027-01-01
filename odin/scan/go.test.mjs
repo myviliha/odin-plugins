@@ -138,8 +138,7 @@ test("a run of Go that was stopped, did not build, or passed only in part is not
 });
 
 test("a text made to be slow is read in time that grows with its length", () => {
-  const n = 40000;
-  const texts = {
+  const made = (n) => ({
     "a/a.go": `package a\nvar x = ${"(".repeat(n)}`,
     "a/b.go": `package a\nfunc f() { a${".b".repeat(n)} }\n`,
     "a/c.go": `package a\nimport (${'\n_ "x"'.repeat(n / 10)}\n)\n`,
@@ -156,9 +155,24 @@ test("a text made to be slow is read in time that grows with its length", () => 
     "a/n.go": `package a\nfunc h() {${"\nif x := a(); x {\nx.B()\n}".repeat(n / 20)}\n}\n`,
     "a/o.go": `package a\nfunc h() {\n${"if x := a ".repeat(n / 10)}\n}\n`,
     "a/p.go": `package a\n${"func ".repeat(n / 5)}\n`,
+    "go.mod": `module a\n${"replace a ".repeat(n)}\n${"a ".repeat(n)}=> ./b\n`,
+  });
+  /** The milliseconds of work one of them takes, alone. */
+  const took = (p, text) => {
+    const started = process.cpuUsage();
+    const code = p.endsWith(".go");
+    resolved(code ? { [p]: text } : { "a/a.go": "package a\n" }, { "go.mod": code ? "module a\n" : text });
+    if (code) fileChange(p, side(p, text), side(p, `${text}\nvar z = 1\n`));
+    return process.cpuUsage(started).user / 1000;
   };
-  const started = process.cpuUsage();
-  resolved(texts, { "go.mod": `module a\n${"replace a ".repeat(n)}\n${"a ".repeat(n)}=> ./b\n` });
-  for (const [p, text] of Object.entries(texts)) fileChange(p, side(p, text), side(p, `${text}\nvar z = 1\n`));
-  assert.ok(process.cpuUsage(started).user < 10e6, `it took ${process.cpuUsage(started).user / 1e6} s`);
+  // Names said together again and again: each leads to its partners once, and not each to each.
+  const again = resolved({ "a/e.go": made(20000)["a/e.go"] }).get("a/e.go").symbols;
+  assert.equal(again.length, 2000);
+  assert.equal(again.reduce((sum, s) => sum + s.links.length, 0), 1000, "the first `a` leads to every `b`");
+  // Against itself and not against a clock: a machine may be slow, a text four times as long may not take sixteen times as long.
+  const [short, long] = [made(10000), made(40000)];
+  for (const p of Object.keys(short)) {
+    const [one, four] = [took(p, short[p]), took(p, long[p])];
+    assert.ok(four < 10 * Math.max(one, 100), `${p}: ${Math.round(one)} ms, and ${Math.round(four)} ms for four times as much`);
+  }
 });
