@@ -797,7 +797,8 @@ export function resolveRepo(files, { manifests = {}, sites, all = new Set() } = 
   for (const [p, f] of files) {
     if (f.lang !== "js") continue;
     if (f.setups || f.untold || CONFIG.test(posix.basename(p))) settled(p, home(p), new Set());
-    for (const q of [/^(setup[._-]?tests?|(vitest|jest|tests?)[._-]setup)\.[cm]?[jt]sx?$/i.test(posix.basename(p)) || (isTestPath(p) && /^setup\.[cm]?[jt]sx?$/.test(posix.basename(p))) ? p : null]) if (q && !setups.get(home(p))?.includes(q)) push(setups, home(p), q);
+    // `setup.test.ts` is a test of setup.ts, and runs before nothing (ODIN-1168).
+    for (const q of [/^(setup[_-]?tests?|(vitest|jest|tests?)[._-]setup)\.[cm]?[jt]sx?$/i.test(posix.basename(p)) || (isTestPath(p) && /^setup\.[cm]?[jt]sx?$/.test(posix.basename(p))) ? p : null]) if (q && !setups.get(home(p))?.includes(q)) push(setups, home(p), q);
   }
   /** The packages a file is in, from its own folder up. */
   const above = (p) => {

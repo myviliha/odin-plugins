@@ -31,6 +31,20 @@ test("the same setting in many packages is told once, and examples are left alon
   assert.match(said, /vitest-threads:e \(e\/vitest\.config\.ts\) and 2 more/);
 });
 
+test("settings a package builds on are read, and told once where they stand (ODIN-1168)", () => {
+  const pack = (n) => ({ [`${n}/package.json`]: "{}", [`${n}/tsconfig.json`]: '{"extends":"../base.json","compilerOptions":{"strict":true}}' });
+  const files = (base) => ({ "base.json": base, ...pack("a"), ...pack("b") });
+  const found = (f) => findings({ paths: Object.keys(f), text: (p) => f[p] ?? "" }).map((x) => [x.id, x.file]);
+  assert.deepEqual(found(files('{"compilerOptions":{"skipLibCheck":true}}')), [["ts-incremental:a", "base.json"]]);
+  assert.deepEqual(found(files('{"compilerOptions":{"skipLibCheck":true,"incremental":true}}')), []);
+  assert.deepEqual(found(files('{"extends":"@acme/tsconfig","compilerOptions":{}}')), [], "one of a package may hold the setting");
+  const shared = (base, own) => ({ "tools/ts/package.json": '{"name":"@acme/ts"}', "tools/ts/base.json": `{"compilerOptions":${base}}`, "web/package.json": "{}", "web/tsconfig.json": `{"extends":"@acme/ts/base.json","compilerOptions":${own}}` });
+  const at = (f) => findings({ paths: Object.keys(f), text: (p) => f[p] ?? "" }).map((x) => `${x.id} ${x.file}`);
+  assert.deepEqual(at(shared('{"strict":true,"skipLibCheck":true}', "{}")), ["ts-incremental:web tools/ts/base.json"], "a package of this repository is read");
+  assert.deepEqual(at(shared('{"incremental":true,"skipLibCheck":true}', '{"incremental":false}')), ["ts-incremental:web web/tsconfig.json"], "told where the last word is");
+  assert.deepEqual(found(files('{"extends":"./base.json","compilerOptions":{}}')), [], "one that builds on itself is no answer");
+});
+
 test("every command it would run is a known tool's, started without a shell", () => {
   const all = found({ "my app/Cargo.toml": "", "package.json": '{"scripts":{"lint":"eslint"},"devDependencies":{"vitest":"4"}}', "tsconfig.json": '{"compilerOptions":{"strict":true}}', "vitest.config.ts": "" });
   assert.equal(all.length, 5);

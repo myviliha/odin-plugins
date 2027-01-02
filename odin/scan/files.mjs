@@ -4,7 +4,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 
 export const MAX_BYTES = 1_000_000;
@@ -14,7 +14,7 @@ export const MAX_CODE_BYTES = 4_000_000;
 /** What makes a folder a package, as ODIN's server sees it: a file that is no code counts for the nearest one above it. */
 export const PACKAGE = /(^|\/)(Cargo\.toml|package\.json|pyproject\.toml|setup\.py|go\.mod|pom\.xml|build\.gradle(\.kts)?|composer\.json|Gemfile)$/;
 
-const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro"]);
+const CODE = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".py", ".go", ".rs", ".java", ".rb", ".php", ".kt", ".swift", ".cs", ".vue", ".svelte", ".astro", ".proto"]);
 const CONFIG = new Set([".json", ".yaml", ".yml", ".toml", ".env", ".ini", ".cfg"]);
 const DOC = new Set([".md", ".mdx", ".rst", ".txt"]);
 const LOCKS = new Set(["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "Cargo.lock", "poetry.lock", "composer.lock", "Gemfile.lock", "go.sum", "bun.lockb"]);
@@ -34,7 +34,20 @@ export function classify(path) {
 export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 export const isTestPath = (p) => /(^|\/)(tests?|__tests__|spec|e2e|fixtures?)(\/|$)|\.(test|spec)\.[a-z]+$|(^|\/)(test_[^/]+|tests?)\.py$|_tests\.py$|_test\.(go|py|[cm]?[jt]sx?)$/.test(p);
 
-/** Repository folders at or under `root` (depth-limited; node_modules and dot folders skipped; a repository is not searched inside). */
+/** The repository a linked work tree belongs to (its `.git` is a file that names it), or null for a repository of its own. */
+function mainOf(dir) {
+  try {
+    const at = readFileSync(join(dir, ".git"), "utf8").match(/^gitdir:\s*(.+?)[/\\]\.git[/\\]worktrees[/\\]/)?.[1];
+    return at ? realpathSync(resolve(dir, at)) : null;
+  } catch {
+    return null; // a folder, or a repository that is gone
+  }
+}
+
+/**
+ * Repository folders at or under `root` (depth-limited; node_modules and dot folders skipped; a repository is not searched inside). A work
+ * tree is the same code once more (ODIN-1169): it counts only where neither its repository nor another of its work trees is there.
+ */
 export function discoverRepos(root, depth = 3) {
   const out = [];
   const walk = (dir, d) => {
@@ -49,7 +62,11 @@ export function discoverRepos(root, depth = 3) {
     for (const e of entries) if (e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith(".")) walk(join(dir, e.name), d + 1);
   };
   walk(resolve(root), 0);
-  return out;
+  const seen = new Set(out.filter((d) => !mainOf(d)).map((d) => realpathSync(d)));
+  return out.filter((d) => {
+    const main = mainOf(d);
+    return !main || (!seen.has(main) && Boolean(seen.add(main)));
+  });
 }
 
 /**

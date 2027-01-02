@@ -25,6 +25,14 @@ test("no value of a statement is in what is sent", () => {
   assert.ok(!JSON.stringify(statementsOf("INSERT INTO people (email) VALUES ('ana@example.com'); UPDATE people SET name = 'Ana' WHERE id = 7")).match(/ana|7/i));
 });
 
-test("only new SQL files of a migrations folder count, in order", () => {
-  assert.deepEqual(added("db/migrations/0002_b.sql\nsrc/a.sql\ndb/migrations/0001_a.sql\ndb/migrations/0001_a.down.sql\nREADME.md"), ["db/migrations/0001_a.sql", "db/migrations/0002_b.sql"]);
+test("a migration is known by its folder or by its number, and what cannot be read is named", () => {
+  const list = "db/migrations/0002_b.sql\nsrc/a.sql\ndb/migrations/0001_a.sql\ndb/migrations/0001_a.down.sql\nREADME.md";
+  assert.deepEqual(added(list), { read: ["db/migrations/0001_a.sql", "db/migrations/0002_b.sql"], unread: ["src/a.sql"] });
+  const tools = ["packages/db/drizzle/0042_calm_hulk.sql", "packages/db/drizzle/meta/_journal.json", "sql/V12__orders.sql", "prisma/migrations/20270102_x/migration.sql", "supabase/20270102103000_x.sql"];
+  assert.deepEqual(added(tools.join("\n")).read, [tools[0], tools[3], tools[2], tools[4]]);
+  const code = "src/migrations/1700000000-Orders.ts\nsrc/migrations/Orders.test.ts\napp/migrations/0003_x.py\napp/migrations/__init__.py\nsrc/migrations.ts";
+  assert.deepEqual(added(code), { read: [], unread: ["app/migrations/0003_x.py", "src/migrations/1700000000-Orders.ts"] });
+  assert.deepEqual(added(""), { read: [], unread: [] });
+  const others = ["db/changelog/001.xml", "migrations/V1.scala", "priv/repo/migrations/2024_é.exs", "web/migrations/0005_ab_test.py"];
+  assert.deepEqual(added([...others, "migrations/README.md", "db/migrations/meta/0001_snapshot.json", "prisma/migrations/migration_lock.toml", "src/changelog/Page.tsx"].join("\0")), { read: [], unread: others }, "what nobody here can read is named");
 });

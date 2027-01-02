@@ -10,10 +10,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { topOf } from "./change.mjs";
-import { argv, cleanEnv, startable, tops, typesBy } from "./check.mjs";
+import { argv, cargoTops, cleanEnv, startable, typesBy } from "./check.mjs";
 import { plainText } from "./files.mjs";
 import { asked, LINT, problemsOf } from "./problems.mjs";
 import { inDir as at, quote } from "./runner.mjs";
@@ -103,6 +103,28 @@ function nativeFor({ paths, text }, dir, native, fresh) {
 }
 
 /**
+ * The compiler's options of a tsconfig, with those of the files it builds on, the one of them the others build on, and which of them has the
+ * last word on each option: { options, base, by }. A package of this repository is read too; null where one of them is another's or is not there: a setting may stand in it, so nothing is said of it (ODIN-1168).
+ */
+function optionsOf({ paths, text, packages }, file, seen = []) {
+  if (!paths.includes(file) || seen.includes(file)) return null;
+  const own = loose(text(file));
+  let [options, base, by] = [{}, file, {}];
+  for (const said of [own.extends ?? []].flat()) {
+    if (typeof said !== "string") return null;
+    const [, name, rest] = said.match(/^((?:@[^/]+\/)?[^/]+)(?:\/(.*))?$/) ?? [];
+    const near = /^\.{1,2}(\/|$)/.test(said);
+    if (!near && !packages.has(name)) return null;
+    const at = near ? posix.join(posix.dirname(file), said) : under(packages.get(name), rest || "tsconfig.json");
+    const up = optionsOf({ paths, text, packages }, [at, `${at}.json`].find((p) => paths.includes(p)) ?? at, [...seen, file]);
+    if (!up) return null;
+    [options, base, by] = [{ ...options, ...up.options }, up.base, { ...by, ...up.by }];
+  }
+  for (const name of Object.keys(own.compilerOptions ?? {})) by[name] = file;
+  return { options: { ...options, ...own.compilerOptions }, base, by };
+}
+
+/**
  * What could be faster: [{ id, file, found, change, risk, before, after, cached }]. `before` and `after` are command lines; `{tmp}` in them
  * is a folder of the measurement's own. `cached`: the setting helps from the second run on, so the first one is not timed.
  */
@@ -110,7 +132,11 @@ export function findings({ paths: all, text, native = {} }) {
   // An example or a fixture is built by nobody every day.
   const paths = all.filter((p) => !/(^|\/)(fixtures?|examples?|templates?)\//.test(p));
   const out = [];
-  for (const dir of tops(paths, "Cargo.toml")) {
+  // Settings many packages build on are told once, where they stand.
+  const told = new Set();
+  const once = (id) => !told.has(id) && Boolean(told.add(id));
+  const packages = new Map(paths.filter((p) => /(^|\/)package\.json$/.test(p)).map((p) => [loose(text(p)).name, p.replace(/\/?package\.json$/, "")]).filter(([n]) => typeof n === "string"));
+  for (const dir of cargoTops({ paths, text })) {
     const file = under(dir, "Cargo.toml");
     const table = (name) => text(file).split(/^(?=\[)/m).filter((s) => s.startsWith(`[${name}]`)).join("");
     if (!/^\s*debug\s*=/m.test(table("profile.dev")) && !/^\s*dev\.debug\s*=/m.test(table("profile")))
@@ -119,15 +145,17 @@ export function findings({ paths: all, text, native = {} }) {
   for (const dir of paths.filter((p) => /(^|\/)package\.json$/.test(p)).map((p) => p.replace(/\/?package\.json$/, ""))) {
     const config = under(dir, "tsconfig.json");
     const o = paths.includes(config) ? loose(text(config)) : null;
-    const flags = o?.compilerOptions ?? {};
-    // One that builds on another file is not judged: the setting may stand there.
-    if (o && !o.extends && Object.keys(flags).length) {
-      if (flags.incremental !== true && !flags.composite)
-        out.push({ id: `ts-incremental${dir ? `:${dir}` : ""}`, file: config, found: "Each type check starts from nothing.", change: 'in compilerOptions: "incremental": true', risk: "It writes a tsconfig.tsbuildinfo beside the output: git should ignore it.", before: at(dir, "npx tsc --noEmit"), after: at(dir, "npx tsc --noEmit --incremental --tsBuildInfoFile {tmp}/ts.tsbuildinfo"), cached: true });
+    const all = o && optionsOf({ paths, text, packages }, config);
+    const flags = all?.options ?? o?.compilerOptions ?? {};
+    // Where the setting has to change: the file that has the last word on it, else the one the others build on.
+    const where = (name) => all.by[name] ?? all.base;
+    if (all && Object.keys(flags).length) {
+      if (flags.incremental !== true && !flags.composite && once(`incremental ${where("incremental")}`))
+        out.push({ id: `ts-incremental${dir ? `:${dir}` : ""}`, file: where("incremental"), found: "Each type check starts from nothing.", change: 'in compilerOptions: "incremental": true', risk: "It writes a tsconfig.tsbuildinfo beside the output: git should ignore it.", before: at(dir, "npx tsc --noEmit"), after: at(dir, "npx tsc --noEmit --incremental --tsBuildInfoFile {tmp}/ts.tsbuildinfo"), cached: true });
       // One that keeps what it knows would write that beside the output, and its second run would be fast whatever the setting: off for both.
       const fresh = `npx tsc --noEmit${flags.incremental === true ? " --incremental false" : ""}`;
-      if (flags.skipLibCheck !== true && !flags.composite)
-        out.push({ id: `ts-skip-lib${dir ? `:${dir}` : ""}`, file: config, found: "The type files of every package are checked each time.", change: 'in compilerOptions: "skipLibCheck": true', risk: "Two packages whose types contradict each other are no longer told.", before: at(dir, fresh), after: at(dir, `${fresh} --skipLibCheck`) });
+      if (flags.skipLibCheck !== true && !flags.composite && once(`skipLibCheck ${where("skipLibCheck")}`))
+        out.push({ id: `ts-skip-lib${dir ? `:${dir}` : ""}`, file: where("skipLibCheck"), found: "The type files of every package are checked each time.", change: 'in compilerOptions: "skipLibCheck": true', risk: "Two packages whose types contradict each other are no longer told.", before: at(dir, fresh), after: at(dir, `${fresh} --skipLibCheck`) });
     }
     // One that holds no file of its own, only parts, looks at nothing when it is asked alone.
     if (o && !(Array.isArray(o.files) && !o.files.length)) out.push(...nativeFor({ paths, text }, dir, native, `npx tsc --noEmit${flags.incremental === true ? " --incremental false" : ""}`));
