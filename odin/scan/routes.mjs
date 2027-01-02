@@ -1,5 +1,7 @@
 /** Endpoints a file serves, calls it makes to them, and screens it renders. Text in, small records out. */
 
+import { nestEndpoints } from "./nest.mjs";
+
 const METHODS = ["get", "post", "put", "patch", "delete"];
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
 
@@ -33,9 +35,10 @@ export function nextRoute(path) {
 
 /**
  * Endpoints found in one file: [{ method, path, line, auth }], auth true when the route clearly passes an auth-named handler.
- * Frameworks: Express/Hono/Fastify, Next.js route files, FastAPI/Flask, Axum.
+ * Frameworks: Express/Hono/Fastify, NestJS, Next.js route files, FastAPI/Flask, Axum, and the calls of a gRPC service. `nest`: what the
+ * NestJS program that serves this file adds to each path (nestSettings).
  */
-export function endpointsOf(path, text) {
+export function endpointsOf(path, text, nest) {
   const out = [];
   const add = (method, p, index, extra = {}) => out.push({ method: method.toUpperCase(), path: norm(p), line: lineOf(text, index), ...extra });
   if (/\.(m?[jt]sx?|cjs)$/.test(path)) {
@@ -46,6 +49,16 @@ export function endpointsOf(path, text) {
     if (/\b(express|hono|fastify|koa|Router)\b/.test(text)) {
       const re = new RegExp(`\\b(app|router|server|fastify|api|routes?|\\w+Router|\\w+App|v\\d+)\\.(${METHODS.join("|")}|all)\\(\\s*['"\`](/[^'"\`]*)['"\`]([^\\n]*)`, "g");
       for (const m of text.matchAll(re)) add(m[2], m[3], m.index, { auth: AUTH_ARG.test(m[4]) });
+    }
+    for (const e of nestEndpoints(text, nest)) add(e.method, e.path, e.at, { auth: e.auth });
+  } else if (path.endsWith(".proto")) {
+    // Blanked and not cut out, so that a line stays the same line.
+    const said = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (c) => c.replace(/[^\n]/g, " "));
+    const pack = said.match(/^[ \t]*package[ \t]+([\w.]+)[ \t]*;/m)?.[1];
+    const services = [...said.matchAll(/\bservice\s+(\w+)\s*\{/g)];
+    for (const m of said.matchAll(/\brpc\s+(\w+)\s*\(/g)) {
+      const service = services.filter((s) => s.index < m.index).at(-1)?.[1];
+      if (service) add("RPC", `/${pack ? `${pack}.` : ""}${service}/${m[1]}`, m.index);
     }
   } else if (path.endsWith(".py")) {
     for (const m of text.matchAll(/^[ \t]*@(\w+)\.(get|post|put|patch|delete)\(\s*["'](\/[^"']*)["']/gm)) add(m[2], m[3], m.index, { pyAuth: pyAuthAt(text, m.index) });

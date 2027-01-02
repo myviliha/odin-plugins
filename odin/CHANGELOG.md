@@ -1,5 +1,14 @@
 # ODIN plugin changelog
 
+## 0.7.50 (2027-01-02)
+
+- `/odin:check` runs every script of a package that only looks and asks for types or lint, whatever the script is called (ODIN-1168). A
+  script that may do more, has no plain name or is reached by nothing is named, and not started.
+- The doctor says by which setting a rule is off (ODIN-1168).
+- `/odin:map` tells programs of one repository apart by their folder, and reads the routes of NestJS with their version and guards
+  (ODIN-1169). `--dry-run` lists what would be sent.
+- `/odin:release-check` names migrations that only look harmless (ODIN-1169).
+
 ## 0.7.49 (2027-01-01)
 
 - `/odin:tests` picks tests of Go one by one (ODIN-1151): tests, examples and fuzz tests, through packages, modules, `replace`, methods that

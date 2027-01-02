@@ -1,14 +1,18 @@
 /** Turn a folder of repositories into a map delta: parts, items (with links and findings), and what was deleted since last time. */
 import { basename, posix } from "node:path";
-import { classify, discoverRepos, isTestPath, listFiles, readFact, sha256 } from "./files.mjs";
+import { classify, discoverRepos, isTestPath, listFiles, PACKAGE, readFact, sha256 } from "./files.mjs";
 import { goModule, importsOf } from "./extract.mjs";
 import { findingsFor } from "./health.mjs";
 import { isManifest } from "./languages.mjs";
 import { NAMES_MODULES } from "./modules.mjs";
+import { nestSettings } from "./nest.mjs";
 import { pipelineOf } from "./pipeline.mjs";
 import { resolveRepo } from "./resolve.mjs";
 import { langOf, read as readSymbols } from "./symbols.mjs";
 import { callsOf, endpointsOf, matchedCall, screenOf, screensInCode } from "./routes.mjs";
+
+/** The folder a path stands in, "" at the top. */
+const folder = (p) => p.slice(0, Math.max(0, p.lastIndexOf("/")));
 
 export const CHUNK = 5000;
 /** ODIN's gateway takes 1 MiB a request (ODIN_GATEWAY_MAX_BODY); this stays under it. */
@@ -35,6 +39,43 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
   const partOf = (p) => (split && p.includes("/") ? `${name}/${p.split("/")[0]}` : name);
   if (split) for (const t of [...tops].sort()) parts.push({ id: `${name}/${t}`, label: t, parent: name, summary: `${[...facts.keys()].filter((p) => p.startsWith(`${t}/`)).length} files` });
 
+  // The app a file belongs to: the nearest folder above it that is a package.
+  const packages = new Set([...facts.keys()].filter((p) => PACKAGE.test(p)).map(folder));
+  const appOf = (p) => {
+    for (let d = folder(p); d; d = folder(d)) if (packages.has(d)) return d;
+    return "";
+  };
+  const programs = new Map();
+  const adds = (said) => Boolean(said?.prefix || said?.version || said?.guarded);
+  for (const [p, f] of facts) {
+    const said = classify(p) === "code" && !isTestPath(p) && /\.[cm]?[jt]s$/.test(p) ? nestSettings(f.text) : null;
+    // A worker's program beside the server's adds nothing to a path: it never takes the place of one that does.
+    if (said && (!programs.has(folder(p)) || (adds(said) && !adds(programs.get(folder(p)))))) programs.set(folder(p), said);
+  }
+  /**
+   * The program that serves a file: the nearest one above it in its own package, then the package's only one. A library has none of its
+   * own: it is served by the only one there is, and by an unknown one where there are more.
+   */
+  const nestOf = (p) => {
+    const app = appOf(p);
+    for (let d = folder(p); ; d = folder(d)) {
+      if (programs.has(d)) return programs.get(d);
+      if (!d || d === app) break;
+    }
+    const near = [...programs].filter(([d]) => appOf(`${d}/x`) === app);
+    return (near.length ? near : [...programs]).length === 1 ? (near[0] ?? [...programs][0])[1] : undefined;
+  };
+  const serves = new Map();
+  const found = new Map();
+  for (const [p, f] of facts) {
+    if (classify(p) !== "code" || isTestPath(p)) continue;
+    const own = { screens: [...new Set([screenOf(p), ...screensInCode(p, f.text)].filter(Boolean))], endpoints: endpointsOf(p, f.text, nestOf(p)) };
+    found.set(p, own);
+    for (const at of [...own.screens.map((s) => `screen:${s}`), ...own.endpoints.map((e) => `route:${e.method} ${e.path}`)]) serves.set(at, (serves.get(at) ?? new Set()).add(appOf(p)));
+  }
+  // Two apps of one repository can each have a "/" or a "GET /health": then the app is part of the name (ODIN-1169).
+  const named = (at, p) => (serves.get(at).size > 1 ? { id: `code:${name}/${at} @${appOf(p) || "."}`, more: ` (${appOf(p) || name})` } : { id: `code:${name}/${at}`, more: "" });
+
   const items = new Map();
   const idOf = (p) => `code:${name}/${p}`;
   const endpoints = [];
@@ -45,15 +86,15 @@ export function scanRepo(repo, name = basename(repo), { list = listFiles, read =
     if (kind === "code") for (const t of importsOf(p, f.text, fileSet, goMod)) if (facts.has(t)) links.push({ to: idOf(t), kind: "imports", sure: p.endsWith(".go") ? "inferred" : "certain" });
     items.set(idOf(p), { id: idOf(p), kind, title: p, path: p, size: f.size, hash: f.hash, modified_at: f.mtime, part: partOf(p), links, findings: findingsFor(p, f.text, { kind, test }) });
     if (kind !== "code" || test) continue;
-    for (const screen of new Set([screenOf(p), ...screensInCode(p, f.text)].filter(Boolean))) {
-      const sid = `code:${name}/screen:${screen}`;
-      if (!items.has(sid)) items.set(sid, { id: sid, kind: "screen", title: screen, path: p, size: 0, hash: sha256(`screen ${screen} ${p}`), part: partOf(p), links: [], findings: [] });
+    for (const screen of found.get(p).screens) {
+      const { id: sid, more } = named(`screen:${screen}`, p);
+      if (!items.has(sid)) items.set(sid, { id: sid, kind: "screen", title: `${screen}${more}`, path: p, size: 0, hash: sha256(`screen ${screen} ${p}`), part: partOf(p), links: [], findings: [] });
       if (!links.some((l) => l.to === sid)) links.push({ to: sid, kind: "contains", sure: "certain" });
     }
-    for (const e of endpointsOf(p, f.text)) {
-      const eid = `code:${name}/route:${e.method} ${e.path}`;
+    for (const e of found.get(p).endpoints) {
+      const { id: eid, more } = named(`route:${e.method} ${e.path}`, p);
       if (!items.has(eid)) {
-        items.set(eid, { id: eid, kind: "endpoint", title: `${e.method} ${e.path}`, path: p, size: 0, hash: sha256(`route ${e.method} ${e.path} ${p}`), part: partOf(p), links: [], findings: [] });
+        items.set(eid, { id: eid, kind: "endpoint", title: `${e.method} ${e.path}${more}`, path: p, size: 0, hash: sha256(`route ${e.method} ${e.path} ${p}`), part: partOf(p), links: [], findings: [] });
         endpoints.push({ ...e, id: eid });
       }
       if (!links.some((l) => l.to === eid)) links.push({ to: eid, kind: "contains", sure: "certain" });

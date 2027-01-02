@@ -11,6 +11,8 @@ From the repository I am working in, for types and lint:
 
 Put `--all` behind it when I gave it. Without it, a check of types that the change cannot reach is left out and named.
 
+Put `--list` behind it when I only ask what would run: it starts nothing.
+
 For tests:
 
 `node ${CLAUDE_PLUGIN_ROOT}/scan/check.mjs test --project <project id> --session <session id>`

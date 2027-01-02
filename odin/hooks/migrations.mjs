@@ -151,15 +151,28 @@ export function statementsOf(sql) {
   });
 }
 
-/** The SQL files a branch adds under a folder named for migrations, in name order. A file that takes a migration back is left out. */
-export const added = (list) => list.split("\n").filter((f) => /(^|\/)migrations?\/.*\.sql$/i.test(f) && !/\bdown\.sql$/i.test(f)).sort();
+/** In a folder named for migrations, or numbered as the tools number them: Drizzle's 0001_name.sql, a timestamp, Flyway's V2__name.sql. */
+const MIGRATION = /(?:^|\/)(?:migrations?\/.*|\d{3,}[_-][^/]*|[VR]\d*[\d._]*__[^/]*)$/i;
+
+/** What stands beside migrations and changes no table: a tool's own notes, a reader's, a test. */
+const HARMLESS = /(?:^|\/)(?:__init__\.py|readme[^/]*|\.[^/]+|migration_lock\.toml|meta\/[^/]+\.json)$|\.(?:test|spec)\.|\.(?:d\.ts|md|txt|snap)$/i;
+
+/** The migrations a branch adds (ODIN-1168), in name order: `read`, the SQL files this can read, without those that take one back; and
+ * `unread`, what only a person can read: a migration in another language, or an SQL file whose name does not say what it is. */
+export function added(list) {
+  const files = list.split(/[\0\n]/).map((f) => f.trim()).filter((f) => f && !/\bdown\.sql$/i.test(f)).sort();
+  const sql = files.filter((f) => /\.sql$/i.test(f));
+  const read = sql.filter((f) => MIGRATION.test(f));
+  const code = files.filter((f) => !sql.includes(f) && (/(?:^|\/)migrations?\//i.test(f) || /(?:^|\/)changelogs?\/.*\.(?:xml|ya?ml|json)$/i.test(f)) && !HARMLESS.test(f));
+  return { read, unread: [...sql.filter((f) => !read.includes(f)), ...code].sort() };
+}
 
 function main(target) {
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 }).trim();
   const root = git("rev-parse", "--show-toplevel");
   const base = target || git("rev-parse", "--abbrev-ref", "origin/HEAD");
-  const files = added(git("diff", "--name-only", "--diff-filter=A", `${base}...HEAD`));
-  console.log(JSON.stringify({ files: files.length, statements: files.flatMap((f) => statementsOf(readFileSync(join(root, f), "utf8"))) }));
+  const { read: files, unread } = added(git("diff", "--name-only", "-z", "--diff-filter=A", `${base}...HEAD`));
+  console.log(JSON.stringify({ files: files.length, statements: files.flatMap((f) => statementsOf(readFileSync(join(root, f), "utf8"))), unread }));
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
