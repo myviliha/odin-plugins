@@ -187,7 +187,8 @@ async function main() {
   const r = await run(opts);
   if (opts.json) console.log(JSON.stringify(r, null, 2));
   else (r.error ? console.error : console.log)(told(r));
-  process.exit(r.error ? 1 : 0);
+  // Never process.exit here: into a pipe it cuts what is not written yet, at 64 KB (ODIN-1168).
+  process.exitCode = r.error ? 1 : 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

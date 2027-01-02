@@ -243,7 +243,7 @@ const WRITE_WORDS = new Set([
   "sync", "push", "link", "unlink", "resume", "upsert", "insert", "start", "stop", "cancel", "restore", "import", "export", "rename", "transfer", "grant", "revoke",
   "react", "forward", "schedule", "book", "pay", "order", "email", "message", "notify", "draft", "save", "store", "install", "invoke", "call", "subscribe",
 ]);
-const OURS = /^mcp__(?:odin|odin-hosted|viliha|plugin_odin_\w+|plugin_viliha_\w+)__/;
+const OURS = /^mcp__(?:odin|ODIN|claude_ai_ODIN|odin-hosted|viliha|plugin_odin_\w+|plugin_viliha_\w+)__/;
 
 /** The words of a tool's own name, lower case: split at `_`, `-`, `.` and a lower-to-upper change. */
 export function nameWords(name) {

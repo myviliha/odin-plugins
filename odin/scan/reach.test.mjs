@@ -179,6 +179,14 @@ cases([
   ["an entry a package builds from a folder further down", { ...NPM, "sdk/package.json": '{"name":"@shop/sdk","exports":{"./define":{"import":"./dist/define/index.mjs"}}}', "sdk/src/kit/define/index.ts": f(1), "sdk/src/kit/other/index.ts": f(3), "a.test.ts": js('import { f } from "@shop/sdk/define";', "f()") }, { "sdk/src/kit/define/index.ts": f(2) }],
 ]);
 
+test("a test of a file called setup runs before no other test (ODIN-1168)", (t) => {
+  const own = 'import { test, expect } from "vitest";\nimport { begin } from "./setup";\ntest("begins", () => {\n  expect(begin()).toBe(1);\n});\n';
+  const other = 'import { test, expect } from "vitest";\ntest("adds", () => {\n  expect(1 + 1).toBe(2);\n});\n';
+  const files = { "package.json": '{"devDependencies":{"vitest":"4"}}', "src/setup.ts": "export function begin() {\n  return 1;\n}\n", "src/setup.test.ts": own, "src/a.test.ts": other };
+  const c = change(t, files, { "src/setup.ts": "export function begin() {\n  return 2;\n}\n" });
+  assert.deepEqual(reached(c), ["begins"]);
+});
+
 test("a method or a function that is only called like taking in a module leaves nothing unknown", (t) => {
   const was = { ...NPM, "a.ts": "export class Files {\n  async import(file: string): Promise<void> {}\n}\nexport const run = (f) => f.import(name);\n", "b.ts": 'const require = (field: string, v: unknown) => v;\nexport const g = () => require("email", 1);\n', "c.js": 'import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\nexport const h = (n) => require(n);\n' };
   const { scan } = change(t, was, { "z.js": "export const z = 1;\n" });

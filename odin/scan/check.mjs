@@ -2,6 +2,7 @@
 /**
  * /odin:check: one check command and one test command for a repository, found from its own files (ODIN-1142, FL-09).
  *   node check.mjs check [--root <dir>] [--all]                              types and lint, as the project itself runs them; --all: also what the change cannot reach
+ *   node check.mjs check --list                                              which commands that would be; nothing is run
  *   node check.mjs test --project <id> [--session <S-XXXXXX>] [--all]        what failed last time, then what the change reaches; --all: then every test
  * Told: a short result. The full output and the list of failed tests stay on this machine, readable by this person only. ODIN hears what
  * `tests.mjs` sends and nothing else; when it cannot be asked, every test runs. Standard library only.
@@ -32,6 +33,7 @@ export function parseArgs(argv) {
     const a = rest[i];
     if (a === "--all") o.all = true;
     else if (a === "--json") o.json = true;
+    else if (a === "--list" && what === "check") o.list = true;
     else if (a === "--offline") o.offline = true;
     else if (["--project", "--session", "--root", "--base", "--repo"].includes(a) && rest[i + 1]) o[a.slice(2)] = rest[++i];
     else throw new Error(`unknown or unfinished argument ${a}`);
@@ -52,6 +54,21 @@ const json = (text) => {
 export function tops(paths, name) {
   const dirs = paths.filter((p) => p === name || p.endsWith(`/${name}`)).map((p) => (dirname(p) === "." ? "" : dirname(p)));
   return dirs.filter((d) => !dirs.some((o) => o !== d && (o === "" || d.startsWith(`${o}/`)))).sort();
+}
+
+/**
+ * The Cargo workspaces and packages to ask, each once (ODIN-1168): one that a workspace elsewhere names as its member (`"../pay"`) is
+ * checked with that workspace.
+ */
+export function cargoTops({ paths, text }) {
+  const found = tops(paths, "Cargo.toml");
+  const inside = (dir) => {
+    const table = text(dir ? `${dir}/Cargo.toml` : "Cargo.toml").split(/^(?=\[)/m).find((t) => /^\[workspace\]/.test(t)) ?? "";
+    const said = table.match(/^\s*members\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
+    return [...said.replace(/#[^\n]*/g, "").matchAll(/["']([^"']+)["']/g)].map((m) => posix.join(dir, m[1]).replace(/\/$/, "")).map((p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, "[^/]*")}$`));
+  };
+  const members = new Map(found.map((d) => [d, inside(d)]));
+  return found.filter((d) => !found.some((o) => o !== d && members.get(o).some((m) => m.test(d))));
 }
 
 /** Go has no workspace of its own accord: a module inside another is not entered from there, so each is asked for. */
@@ -98,6 +115,7 @@ const OWN = new RegExp(`^(${[
   "a|access|add|approve-builds|audit|autoclean|bin|build|c|cache|cat-file|cat-index|check|ci|completion|config|constraints|create|dedupe|deploy|deprecate|dist-tag|dlx|doctor|env|exec|explain|fetch|find-hash|generate-lock-entry|global|help",
   "i|import|info|init|install|install-test|it|la|licenses|link|list|ll|ln|login|logout|ls|node|npm|outdated|owner|pack|patch|patch-commit|patch-remove|patches|pkg|plugin|pm|policies|prune|publish|rb|rebuild|recursive|remove|repl|rm|root",
   "search|self-update|server|set|setup|stage|store|t|tag|team|un|uninstall|unlink|unplug|unpublish|up|update|upgrade|upgrade-interactive|version|versions|why|workspace|workspaces|x",
+  "cit|clean-install|clean-install-test|focus|ic|in|ins|inst|insta|instal|install-ci-test|install-clean|isnt|isnta|isntal|isntall|isntall-clean|sit|udpate|add-user|adduser|edit|shrinkwrap|trust|sbom",
 ].join("|")})$`);
 const HARMLESS = new Set(["echo", "exit", "true"]);
 /** Whether each option of `tool` is known, with the word behind it where that decides. */
@@ -207,9 +225,11 @@ export function looksOnly(scripts, name, others = [], seen = new Map()) {
     if (!/^(npm|pnpm|yarn|bun)$/.test(first ?? "")) return false;
     const said = rest.join(" ");
     const all =
-      said.match(/^(?:run )?(?:-r|--recursive)(?: --(?:if-present|parallel|stream))*(?: run)? (\S+)$/) ?? said.match(/^--filter[ =]\S+(?: run)? (\S+)$/) ?? said.match(/^run (\S+) (?:--workspaces|-ws|(?:-w|--workspace)[ =]\S+)(?: --if-present)?$/) ??
+      said.match(/^(?:run )?(?:-r|--recursive)(?: --(?:if-present|parallel|stream))*(?: run)? (\S+)$/) ?? said.match(/^(?:--filter[ =]|-F )\S+(?: run)? (\S+)$/) ?? said.match(/^run (\S+) (?:--workspaces|-ws|(?:-w|--workspace)[ =]\S+)(?: --if-present)?$/) ??
       said.match(/^workspaces run (\S+)$/) ?? said.match(/^workspaces foreach(?: -\w+| --(?:all|parallel|topological))* run (\S+)$/) ?? said.match(/^workspace \S+(?: run)? (\S+)$/);
-    if (all) return !flag(all[1]) && theirs(all[1]);
+    // `pnpm -F web install` is pnpm's own command, whatever scripts web has; only `run` says that a script is meant.
+    const bareOf = said.replace(/^(?:--filter[ =]|-F |workspace )\S+ /, "");
+    if (all) return !flag(all[1]) && (/(^|\s)run /.test(bareOf) || !OWN.test(all[1])) && theirs(all[1]);
     // npm takes its own `-s` anywhere before `--`; the others only before the name, and hand on what stands behind it.
     const till = first === "npm" ? rest.indexOf("--") : rest.findIndex((w) => !flag(w) && !/^(run(-script)?|exec)$/.test(w));
     let args = rest.filter((w, k) => !/^(-s|--silent)$/.test(w) || (till >= 0 && k > till));
@@ -248,6 +268,85 @@ export function looksOnly(scripts, name, others = [], seen = new Map()) {
 /** What runs a script of the same name in other packages: `turbo run lint`, `pnpm -r lint`, `npm run lint --workspaces`. */
 const ELSEWHERE = /(^|[\s/])(turbo|nx|lerna)(\s|$)|\s(-r|--recursive|--workspaces?|--filter|-F|-ws?)\b|\bworkspaces?\s/;
 const SCRIPTS = [["typecheck", "type-check", "check-types", "check:types", "tsc"], ["lint"]];
+/** One script that stands for all of a project's checks (ODIN-1168); what it starts by itself is not asked for again. */
+const WHOLE = ["check", "verify", "validate"];
+/** The commands of one script line, in their order; what `concurrently` runs stands in quotes, each one a command of its own. */
+const apart = (line) => (String(line ?? "").match(/(?:'[^']*'|"[^"]*"|[^'"&|;])+/g) ?? []).flatMap((c) => (/^\s*(npx\s+)?concurrently\s/.test(c) ? [c.replace(/(["']).*?\1/g, " "), ...[...c.matchAll(/(["'])(.*?)\1/g)].flatMap((m) => apart(m[2]))] : [c])).map((c) => c.trim()).filter(Boolean);
+/**
+ * Every script that `name` starts in the same package, however far down. Only a form that is known to: `turbo run lint` runs the other
+ * packages' own, and a word that only looks like a name (`prettier --check lint`) starts nothing.
+ */
+function starts(scripts, name, seen = new Set()) {
+  const add = (word) => {
+    for (const n of Object.keys(scripts)) if (n !== name && !seen.has(n) && typeof scripts[n] === "string" && (word === n || (word.length > 1 && word.endsWith("*") && n.startsWith(word.replace(/\*+$/, ""))))) starts(scripts, n, seen.add(n));
+  };
+  for (const c of apart(scripts[name])) {
+    const [first, ...args] = c.replace(/^(?:\w+=\S*\s+)*(?:npx\s+)?/, "").split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ""));
+    if (first === "cd") break; // what follows runs in another folder
+    if (ELSEWHERE.test(c) || /\s(--prefix|--dir|--cwd|-C)\b/.test(c)) continue;
+    if (/^(npm|pnpm|yarn|bun)$/.test(first)) {
+      const said = args.filter((a) => !a.startsWith("-"));
+      const word = /^run(-script)?$/.test(said[0]) ? said[1] : first === "npm" ? null : said[0];
+      if (word) add(word);
+    } else if (/^(npm|pnpm|yarn|bun):/.test(first)) add(first.slice(first.indexOf(":") + 1));
+    else if (/^(run-[ps]|npm-run-all2?)$/.test(first)) args.filter((a) => !a.startsWith("-")).forEach(add);
+    else if (first === "concurrently") for (const a of args) if (/^(npm|pnpm|yarn|bun):/.test(a)) add(a.slice(a.indexOf(":") + 1));
+  }
+  return seen;
+}
+/**
+ * The commands for types or lint that a script leads to, by itself and by what it starts, each with the folder it runs in: two scripts ask
+ * for the same only where the command is the same. One that writes (`eslint --fix`, a compiler that emits) asks for neither.
+ */
+function asksFor(scripts, name) {
+  const out = new Set();
+  // One that builds emits what it compiles, and that is its purpose.
+  const typed = !/^(build|compile|dev|start|watch|prepare|prepack|release)/i.test(name);
+  for (const n of [name, ...starts(scripts, name)]) {
+    let where = "";
+    for (const c of apart(scripts[n])) {
+      const plain = c.replace(/^(?:\w+=\S*\s+)*(?:npx\s+)?/, "").replace(/\s+/g, " ");
+      if (/^cd /.test(plain)) where = `${plain} && `;
+      const words = plain.split(/[\s,'"=]+/);
+      const asks = ELSEWHERE.test(c)
+        ? words.some((w) => SCRIPTS.flat().includes(w.replace(/:?\*+$/, "")))
+        : /(^|[\s/])(vue-)?tsc(\s|$)/.test(plain) ? (typed || /\s--noEmit\b/i.test(plain)) && !/\s(-w|--watch)\b/.test(plain)
+        : FINDS_FILES.test(plain) ? /check|tsgo|tspc/.test(plain)
+        : /(^|[\s/])(eslint|biome|oxlint|next lint)(\s|$)/.test(plain) && !/\s--(fix|write|apply)\b(?!-)/.test(plain);
+      if (asks) out.add(where + plain.replace(/ --noEmit\b(?! false)/i, ""));
+    }
+  }
+  return out;
+}
+/** A script's name that stands on a command line as it is: any other could be read as more words, an option or a pattern (pnpm reads one between slashes as a pattern). */
+const NAME = /^\w[\w:.-]*$/;
+/** `prelint` runs with `lint`, whoever starts that. */
+const beside = (scripts, n) => /^(pre|post)./.test(n) && Object.hasOwn(scripts, n.replace(/^(pre|post)/, ""));
+/**
+ * The scripts of the package at `dir` that are its checks (ODIN-1168): the usual names, one that stands for all, and every other that asks
+ * for types or lint which those do not, whatever it is called. Each only looks; one that another of them starts is not asked for again.
+ * `asked` is every command they come to; `compiler` the tool to ask beside them for the folder's own types, where no script does.
+ */
+function chosen({ paths, text }, dir, others) {
+  const under = (n) => (dir ? `${dir}/${n}` : n);
+  const scripts = json(text(under("package.json"))).scripts ?? {};
+  const looks = Object.keys(scripts).filter((n) => NAME.test(n) && typeof scripts[n] === "string" && looksOnly(scripts, n, others));
+  const picked = [...SCRIPTS.map((names) => names.find((n) => looks.includes(n))), ...WHOLE.filter((n) => looks.includes(n))].filter(Boolean);
+  const asked = new Set(picked.flatMap((n) => [...asksFor(scripts, n)]));
+  const own = paths.includes(under("tsconfig.json")) && !picked.some((n) => SCRIPTS[0].includes(n)) ? typesBy({ paths, text }, dir).tool : null;
+  if (own) asked.add(own);
+  const more = looks.filter((n) => !picked.includes(n) && !beside(scripts, n)).map((n) => ({ n, asks: [...asksFor(scripts, n)] }));
+  for (;;) {
+    const best = more.map((m) => ({ ...m, brings: m.asks.filter((c) => !asked.has(c)).length })).sort((a, b) => b.brings - a.brings)[0];
+    if (!best?.brings) break;
+    picked.push(best.n);
+    best.asks.forEach((c) => asked.add(c));
+  }
+  // Two that start each other are both kept.
+  const by = new Map(picked.map((n) => [n, starts(scripts, n)]));
+  const compiler = own && !picked.some((n) => asksFor(scripts, n).has(own)) ? own : null;
+  return { scripts, asked, compiler, names: picked.filter((n) => !picked.some((o) => o !== n && by.get(o).has(n) && !by.get(n).has(o))) };
+}
 
 /**
  * What a tsconfig.json that holds no file of its own names instead (`"files": []` with `references`): asked for its types, it looks at
@@ -296,7 +395,7 @@ export function typesBy({ paths, text }, dir) {
 /** The check commands of a repository, by its own files: `paths` every file git sees, `text(path)` one's content. */
 export function checksOf({ paths, text }) {
   const out = [];
-  for (const dir of tops(paths, "Cargo.toml")) out.push(at(dir, "cargo check --workspace --all-targets"));
+  for (const dir of cargoTops({ paths, text })) out.push(at(dir, "cargo check --workspace --all-targets"));
   const others = paths.filter((p) => /(^|\/)package\.json$/.test(p)).map((p) => json(text(p)).scripts ?? {});
   for (const dir of tops(paths, "package.json")) {
     const under = (n) => (dir ? `${dir}/${n}` : n);
@@ -304,11 +403,12 @@ export function checksOf({ paths, text }) {
     const has = (n) => paths.includes(under(n));
     const tool = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : has("bun.lock") || has("bun.lockb") ? "bun" : "npm";
     const found = SCRIPTS.map((names) => names.find((n) => typeof scripts[n] === "string" && looksOnly(scripts, n, others)));
+    const { names, compiler } = chosen({ paths, text }, dir, others);
     const split = has("tsconfig.json") ? partsOf({ paths, text }, dir) : undefined;
     const { tool: types } = typesBy({ paths, text }, dir);
     if (split && types) {
       if (!found[0] || !asksParts(scripts, found[0])) out.push(...(split.parts ?? []).map((p) => at(dir, `npx ${types} --noEmit -p ${pathArg(p)}`)));
-    } else if (types && !found[0] && has("tsconfig.json")) out.push(at(dir, `npx ${types} --noEmit`));
+    } else if (compiler) out.push(at(dir, `npx ${compiler} --noEmit`));
     // `turbo run typecheck` runs each package's own script, which can be one that looks at nothing.
     if (found[0] && ELSEWHERE.test(scripts[found[0]])) {
       for (const file of paths.filter((p) => p.endsWith("/tsconfig.json") && p !== under("tsconfig.json") && p.startsWith(under("")))) {
@@ -319,7 +419,7 @@ export function checksOf({ paths, text }) {
         if (by) out.push(...(partsOf({ paths, text }, inner)?.parts ?? []).map((p) => at(inner, `npx ${by} --noEmit -p ${pathArg(p)}`)));
       }
     }
-    for (const n of found.filter(Boolean)) out.push(at(dir, `${tool} run ${n}`));
+    for (const n of names) out.push(at(dir, `${tool} run ${n}`));
   }
   for (const dir of goModules(paths)) out.push(at(dir, "go vet ./..."));
   for (const dir of tops(paths, "pyproject.toml")) {
@@ -352,19 +452,11 @@ function runsIn(command, names, { dir, name }) {
 export function leftOut({ paths, text }) {
   const file = (dir) => json(text(dir ? `${dir}/package.json` : "package.json"));
   const scripts = (dir) => file(dir).scripts ?? {};
-  /** The scripts a word may name: `lint`, `npm:lint`, `lint:*`. */
-  const named = (own, word) => {
-    const [, plain, star] = word.match(/^(?:(?:npm|pnpm|yarn|bun):)?(.*?)(\*{0,2})$/s);
-    return Object.keys(own).filter((n) => typeof own[n] === "string" && (star ? plain && n.startsWith(plain) : n === plain));
-  };
-  /** The commands of a top's checks, and of its own scripts that they name. */
+  const others = paths.filter((p) => /(^|\/)package\.json$/.test(p)).map((p) => json(text(p)).scripts ?? {});
+  /** The commands of a top's checks that are really started, and of its own scripts that they start. */
   const commands = (dir) => {
-    const own = scripts(dir);
-    const names = SCRIPTS.flat().filter((n) => typeof own[n] === "string");
-    for (const n of names) for (const w of own[n].split(/[\s'"]+/).flatMap((w) => named(own, w))) if (!names.includes(w)) names.push(w);
-    /** Its commands; what `concurrently` runs stands in quotes, each one a command of its own. */
-    const apart = (s) => (s.match(/(?:'[^']*'|"[^"]*"|[^'"&|;])+/g) ?? []).flatMap((c) => (/^\s*(npx\s+)?concurrently\s/.test(c) ? [...c.matchAll(/(["'])(.*?)\1/g)].flatMap((m) => apart(m[2])) : [c]));
-    return names.flatMap((n) => apart(own[n]));
+    const { scripts: own, names } = chosen({ paths, text }, dir, others);
+    return [...new Set(names.flatMap((n) => [n, ...starts(own, n)]))].flatMap((n) => apart(own[n]));
   };
   const all = paths.filter((p) => p === "package.json" || p.endsWith("/package.json")).map((p) => (dirname(p) === "." ? "" : dirname(p)));
   const top = tops(paths, "package.json");
@@ -372,12 +464,14 @@ export function leftOut({ paths, text }) {
   return all.filter((d) => !top.includes(d)).sort().flatMap((dir) => {
     const own = SCRIPTS.map((names) => names.filter((n) => typeof scripts(dir)[n] === "string")).filter((names) => names.length);
     const over = top.filter((t) => t === "" || dir.startsWith(`${t}/`)).flatMap((t) => ran.get(t));
-    const left = own.filter((names) => !over.some((c) => runsIn(c, names, { dir, name: file(dir).name })));
+    // `tsc -p apps/web` at the top looks at that folder's types, whatever its own script is called.
+    const typed = top.some((t) => (t === "" || dir.startsWith(`${t}/`)) && ran.get(t).some((c) => /(^|[\s/])(vue-)?tsc\s/.test(c) && [...c.matchAll(/\s(?:-p|--project)(?:\s+|=)(['"]?)([^\s'"]+)\1/g)].some((m) => posix.join(t, m[2]).replace(/\/(tsconfig[\w.-]*\.json)?$/, "") === dir)));
+    const left = own.filter((names) => !(typed && names.some((n) => SCRIPTS[0].includes(n))) && !over.some((c) => runsIn(c, names, { dir, name: file(dir).name })));
     if (left.length) return [left.length === own.length ? dir : `${dir} (${left.map((names) => names[0]).join(", ")})`];
     // A package with settings of its own for its types and no script for them (ODIN-1154): nothing runs that check, unless the top's own
     // settings hold its files.
     const alone = paths.includes(`${dir}/tsconfig.json`) && !SCRIPTS[0].some((n) => typeof scripts(dir)[n] === "string");
-    return alone && !top.filter((t) => t === "" || dir.startsWith(`${t}/`)).some((t) => holds({ paths, text }, t, dir)) ? [`${dir} (types)`] : [];
+    return alone && !typed && !top.filter((t) => t === "" || dir.startsWith(`${t}/`)).some((t) => holds({ paths, text }, t, dir)) ? [`${dir} (types)`] : [];
   });
 }
 
@@ -408,15 +502,18 @@ function holds({ paths, text }, top, dir) {
 export function notStarted({ paths, text }) {
   const others = paths.filter((p) => /(^|\/)package\.json$/.test(p)).map((p) => json(text(p)).scripts ?? {});
   return tops(paths, "package.json").flatMap((dir) => {
-    const scripts = json(text(dir ? `${dir}/package.json` : "package.json")).scripts ?? {};
-    const names = SCRIPTS.flat().filter((n) => typeof scripts[n] === "string" && !looksOnly(scripts, n, others));
+    const { scripts, asked, names: run } = chosen({ paths, text }, dir, others);
+    const usual = [...SCRIPTS.flat(), ...WHOLE];
+    const names = usual.filter((n) => typeof scripts[n] === "string" && !looksOnly(scripts, n, others));
+    // Of any other name: one that asks for types or lint that nothing started asks for.
+    const more = Object.keys(scripts).filter((n) => typeof scripts[n] === "string" && !usual.includes(n) && !beside(scripts, n) && (!NAME.test(n) || !looksOnly(scripts, n, others)) && [...asksFor(scripts, n)].some((c) => !asked.has(c)));
     const under = dir ? `${dir}/tsconfig.json` : "tsconfig.json";
     const split = paths.includes(under) ? partsOf({ paths, text }, dir) : undefined;
     const asks = SCRIPTS[0].find((n) => typeof scripts[n] === "string" && !names.includes(n));
-    const blind = !SCRIPTS[0].some((n) => names.includes(n)) && (!asks || (split && !asksParts(scripts, asks)));
+    const blind = !run.some((n) => [...asksFor(scripts, n)].some((c) => FINDS_FILES.test(c))) && !SCRIPTS[0].some((n) => names.includes(n)) && (!asks || (split && !asksParts(scripts, asks)));
     const { tool, lacks } = typesBy({ paths, text }, dir);
     const left = !blind || !paths.includes(under) ? null : !tool ? lacks : split?.parts === null ? `${tool} --build` : null;
-    return [...names, ...(left ? [left] : [])].map((n) => `${n}${dir ? ` (${dir})` : ""}`);
+    return [...names, ...more.map((n) => (NAME.test(n) ? n : JSON.stringify(n.slice(0, 60)))), ...(left ? [left] : [])].map((n) => `${n}${dir ? ` (${dir})` : ""}`);
   });
 }
 
@@ -561,6 +658,7 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
     const more = { ...(apart.length ? { not_reached: apart } : {}), ...(left.length ? { not_checked: left } : {}), ...(held.length ? { not_started: held } : {}) };
     // Where only the change needs no check, that is the answer, and no error.
     if (!lines.length && !apart.length) return { error: `no check was found in this repository's own files${left.length ? `; these packages have their own: ${left.join(", ")}` : ""}${held.length ? `; not started, since they may do more than look: ${held.join(", ")}` : ""}` };
+    if (opts.list) return { ok: true, listed: lines, ...more };
     for (const [i, line] of lines.entries()) {
       const { dir: at } = argv(line);
       const { line: readableSo, read } = askedSo(line, json(here.text(at ? `${at}/package.json` : "package.json")).scripts?.lint);
@@ -649,7 +747,8 @@ export async function run(opts, { env = process.env, ...deps } = {}) {
 export function told(r) {
   if (r.error) return r.error;
   const lines = [];
-  if (r.commands) lines.push(r.ok ? (r.commands.length ? `Checked: ${r.commands.join(", ")}.` : "Nothing here has to be checked for this change.") : `${r.stopped_at} found something.`);
+  if (r.listed) lines.push(`Would run, nothing was started: ${r.listed.join(", ") || "nothing"}.`);
+  else if (r.commands) lines.push(r.ok ? (r.commands.length ? `Checked: ${r.commands.join(", ")}.` : "Nothing here has to be checked for this change.") : `${r.stopped_at} found something.`);
   else {
     lines.push(`${r.ran} tests ran (${r.step}${r.counts ? `, ${r.counts.picked} of ${r.counts.all}` : ""}), ${r.failed.length} failed.`);
     for (const t of r.failed.slice(0, 20)) lines.push(`  failed: ${t.name || "the file did not load"} (${t.file})`);
@@ -672,7 +771,7 @@ export function told(r) {
   if (r.not_shown) lines.push(`${r.not_shown} more tests are reached than one answer names, and did not run: use --all.`);
   if (r.unknown?.length) lines.push(`Not run, no test tool is known for: ${r.unknown.join(", ")}`);
   if (r.say) lines.push(r.say);
-  lines.push(`Full output: ${r.log}`);
+  if (r.log) lines.push(`Full output: ${r.log}`);
   return lines.join("\n");
 }
 
